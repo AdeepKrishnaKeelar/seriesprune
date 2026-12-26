@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" width="120" alt="Logo: pruning shears cutting an unused line out of a chart">
+
 # seriesprune
 
 > Working name. Pre-alpha: it shows which metrics are used, recommends what to drop, and writes the config for it into your files. Committing the change is up to you.

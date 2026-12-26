@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Pruning shears cutting an unused line out of a chart">
+  <rect width="256" height="256" rx="56" fill="#12233d"/>
+  <!-- a series that is in use -->
+  <path d="M30 100 74 74 112 88 160 50 226 36" fill="none" stroke="#37d6a0" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- a series that nobody uses, cut in two -->
+  <g fill="none" stroke="#7f93b2" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M30 146 70 132 106 140"/>
+    <path d="M176 146 200 158 226 154" stroke-dasharray="1 21" />
+  </g>
+  <!-- the shears -->
+  <g fill="none" stroke="#ff7a45" stroke-width="16" stroke-linecap="round">
+    <path d="M148 186C176 198 178 214 170 232"/>
+    <path d="M132 186C104 198 102 214 110 232"/>
+  </g>
+  <path d="M150 192C124 172 112 144 118 108 140 128 154 152 156 180Z" fill="#f4f7fb"/>
+  <path d="M130 192C156 172 168 144 162 108 140 128 126 152 124 180Z" fill="#dbe4f0"/>
+  <circle cx="140" cy="176" r="8" fill="#12233d"/>
+</svg>
