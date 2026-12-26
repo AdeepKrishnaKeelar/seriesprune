@@ -2,31 +2,29 @@
 
 > Working name. Pre-alpha: it shows which metrics are used, recommends what to drop, and writes the config for it into your files. Committing the change is up to you.
 
-A **read-only** analyzer for self-hosted Grafana Mimir. It works out
-which metrics and labels nobody uses (from Grafana dashboards, ruler rules,
-query logs and cardinality) and generates config that removes them safely:
-OTel Collector processors and Prometheus Operator `metricRelabelings`, ready for
-review in Git.
+A **read-only** analyzer for self-hosted Prometheus and Grafana Mimir. It works
+out which metrics and labels nobody uses (from Grafana dashboards, rules,
+query logs and series counts) and generates config that removes them safely:
+OTel Collector processors, Prometheus Operator `metricRelabelings` or Prometheus
+`metric_relabel_configs`, ready for review in Git.
 
-It never writes to Grafana, Mimir or Loki.
+It never writes to Grafana, Mimir, Prometheus or Loki.
 
 ## Requirements
 
 | What | Needed for | Details |
 | --- | --- | --- |
-| Grafana Mimir | rules, series counts and all recommendations | Turn on `cardinality_analysis_enabled` in Mimir's `limits`; it is off by default. Tested with 3.2.6. |
+| Prometheus | rules, series counts and all recommendations, **or** use Mimir | Nothing to turn on. Tested with 3.17. |
+| Grafana Mimir | the same, instead of Prometheus | Turn on `cardinality_analysis_enabled` in Mimir's `limits`; it is off by default. Tested with 3.2.6. |
 | Grafana | dashboards and alerts | A service account token with the Viewer role. |
-| Loki with Mimir's logs | optional: queries that are in no dashboard or rule | Mimir's `query_stats_enabled` (on by default) and its default log format. JSON logs can't be read yet. |
+| A query log | optional: queries that are in no dashboard or rule | See [Query log](#query-log). For Mimir: `query_stats_enabled` (on by default), and its logs in Loki in the default format. Mimir's JSON logs can't be read yet. |
 | OpenTelemetry Collector **0.146** or newer | generated config that drops metrics | A build with the `filter` and `transform` processors, such as `contrib` or `k8s`. |
 | OpenTelemetry Collector **0.160** or newer | generated config that also removes labels | It uses `shared_cache` of the transform processor, which the collector still calls **experimental**: a later version may change it. |
-| Prometheus Operator CRDs | `generate --for servicemonitor` | ServiceMonitors or PodMonitors, read by the Prometheus Operator or by the OpenTelemetry Target Allocator. |
+| Prometheus Operator | `generate --for servicemonitor` | ServiceMonitors or PodMonitors, read by the Prometheus Operator or by the OpenTelemetry Target Allocator. |
 
 The generated collector config is tested in CI with version 0.162, and was also
 tried with 0.160 and 0.167. After adding it to your own config, check that with
 `otelcol validate --config <file>` before you roll it out.
-
-Prometheus without Mimir is not supported yet: it has no API for some of what
-seriesprune reads.
 
 ## Try it
 
@@ -53,6 +51,14 @@ export GRAFANA_TOKEN=...   # service account token with the Viewer role
   --loki-url https://loki.example.com --loki-selector '{namespace="mimir"}'
 ```
 
+With a Prometheus instead of Mimir:
+
+```sh
+./bin/seriesprune analyze \
+  --grafana-url https://grafana.example.com \
+  --prometheus-url https://prometheus.example.com --query-log query.log
+```
+
 ```
 METRIC                                 SERIES  USED BY                            LABELS USED
 http_request_duration_seconds_bucket   4200    nothing                            -
@@ -63,18 +69,36 @@ process_open_fds                       12      other queries                    
 - `--unused` lists only the metrics that nothing uses.
 - `--sources` lists the dashboards, rules and alerts behind each metric.
 
-Mimir logs every query it runs. If those logs are in Loki, the `--loki-...`
-options find use that no dashboard shows. "Other queries" are logged queries
-that are in no dashboard, rule or alert, such as those typed by hand.
-
 All sources are optional, but "nothing" only means nothing *that was read*:
 
 - The Grafana token must be able to see every dashboard. Grafana silently
   leaves out the others.
 - The query log should cover at least a month.
 - Queries that can read any metric, such as `count({__name__=~".+"})`, don't
-  count as use. They are listed as warnings. For `{job="api"}`, Mimir is asked
-  which metrics that job has.
+  count as use. They are listed as warnings. For `{job="api"}`, the server is
+  asked which metrics that job has.
+
+### Query log
+
+It shows use that is in no dashboard, rule or alert, such as queries typed by
+hand. They are listed as "other queries".
+
+- **Mimir** logs every query it runs. Read those logs from Loki with
+  `--loki-url` and `--loki-selector`.
+- **Prometheus** doesn't log queries until you set `query_log_file` in the
+  `global` part of its config (`queryLogFile` in the Prometheus Operator). Then
+  either give the file with `--query-log`, or let it write to `/dev/stdout`,
+  collect that in Loki and use the `--loki-...` options.
+- If several Prometheus replicas answer queries, read the logs of all of them:
+  `--query-log` can be repeated.
+
+### What can't be seen from a Prometheus
+
+Prometheus is often not the only place where its metrics are used. `analyze` and
+`recommend` warn if it sends them on (`remote_write`), or if Thanos or another
+Prometheus read from it in the last day; the latter is only known if the
+Prometheus scrapes itself. Rules that run in Thanos are not known either. Look
+there before you drop anything.
 
 ## Get recommendations
 
@@ -87,6 +111,8 @@ and how many active series that saves:
   --mimir-url https://mimir.example.com/prometheus --tenant my-tenant \
   --loki-url https://loki.example.com --loki-selector '{namespace="mimir"}' > report.md
 ```
+
+For Prometheus, use `--prometheus-url` and `--query-log` as above.
 
 | Recommendation | When |
 | --- | --- |
@@ -102,8 +128,8 @@ can't be dropped at scrape time.
 - If a dashboard, rule or alert can read any metric, for example through a
   variable, nothing is recommended until you have looked at it and passed its
   title to `--ignore-unnamed`.
-- To count series, `recommend` runs `count` queries in Mimir, at most four at a
-  time.
+- To count series, `recommend` runs `count` queries, at most four at a time. They
+  don't count as use.
 - It reads what is there now. A metric for a yearly report, or a query that ran
   before the query log starts, is not known.
 
@@ -117,7 +143,7 @@ have.
 ```
 
 If you don't want one of the recommendations, delete its whole entry in
-`drop_metrics` or `drop_labels`. Then use **one** of these two:
+`drop_metrics` or `drop_labels`. Then use **one** of these:
 
 **OpenTelemetry Collector**: processors that drop metrics and remove labels.
 Removing labels needs version 0.160 or newer, the rest 0.146 (see
@@ -130,6 +156,14 @@ Removing labels needs version 0.160 or newer, the rest 0.146 (see
 - They belong in the collector that *scrapes* the metrics, before `batch`. Only
   there are all series of a target together, so that they can be added up.
 - The comment at the top of the file says how to add them to the pipeline.
+- **Metrics that programs push (OTLP)** are not covered yet. The processors can
+  run in such a pipeline, but they look for the names in the report. A metric
+  that is pushed as `http.server.request.duration` is stored under another name,
+  such as `http_server_request_duration_seconds`, so it doesn't match and stays.
+  Dropping works for pushed metrics that have the same name in both places.
+  Don't use the label part (`transform/seriesprune`) for pushed metrics, or in a
+  gateway behind other collectors: there, the series of a target can arrive in
+  separate parts, and the sums would be wrong.
 
 Or let `--write` put them into your own file. That is the file in your Git
 repository, never anything in the cluster:
@@ -169,7 +203,15 @@ OpenTelemetry Target Allocator reads.
   --mimir-url https://mimir.example.com/prometheus --tenant my-tenant > relabelings.yaml
 ```
 
-- They only drop metrics. Removing labels needs adding up, which relabeling
+**Prometheus with its own config file**: the same as `metric_relabel_configs`,
+for the `scrape_configs`.
+
+```sh
+./bin/seriesprune generate report.json --for prometheus \
+  --prometheus-url https://prometheus.example.com > relabelings.yaml
+```
+
+- Both only drop metrics. Removing labels needs adding up, which relabeling
   can't do.
 
 Good to know:
@@ -193,8 +235,8 @@ make help          # list targets
 make lint test     # what CI runs
 make test-collector     # generated config in a real OpenTelemetry Collector
 make build         # -> bin/seriesprune
-sudo make testbed-up    # local kind cluster: Mimir, Loki, Grafana, OTel Operator
-make testbed-open       # reach Grafana and Mimir on localhost
+sudo make testbed-up    # local kind cluster: Mimir, Prometheus, Loki, Grafana, OTel Operator
+make testbed-open       # reach Grafana, Mimir and Prometheus on localhost
 sudo make testbed-down
 ```
 

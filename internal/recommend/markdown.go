@@ -16,7 +16,7 @@ const maxSources = 3
 // Markdown writes the report for people. JSON is for programs.
 func (r *Report) Markdown(out io.Writer) error {
 	w := &markdown{total: r.Total.Series}
-	w.line("# What can be removed from Mimir")
+	w.line("# What can be removed from %s", r.Server)
 	w.line("")
 	w.line("%s", r.checked())
 	w.line("")
@@ -44,17 +44,17 @@ func (r *Report) Markdown(out io.Writer) error {
 
 func (r *Report) checked() string {
 	c := r.Checked
-	text := fmt.Sprintf("%s. Looked for use in %d dashboards, %d Grafana alert rules, %d Mimir rules",
-		r.Time, c.Dashboards, c.Alerts, c.Rules)
+	text := fmt.Sprintf("%s. Looked for use in %d dashboards, %d Grafana alert rules, %d %s rules",
+		r.Time, c.Dashboards, c.Alerts, c.Rules, r.Server)
 	if c.LogSince != "" {
 		text += fmt.Sprintf(" and %d logged queries since %s", c.LoggedQueries, c.LogSince)
 	}
-	return text + fmt.Sprintf(". Mimir has %d metrics with %d active series.", r.Total.Metrics, r.Total.Series)
+	return text + fmt.Sprintf(". %s has %d metrics with %d active series.", r.Server, r.Total.Metrics, r.Total.Series)
 }
 
 type markdown struct {
 	text  strings.Builder
-	total int // all series in Mimir
+	total int // all series
 }
 
 func (w *markdown) line(format string, args ...any) {
@@ -218,7 +218,7 @@ func (w *markdown) information(r *Report) {
 	if len(r.Unchecked) > 0 {
 		w.line("## Labels that could not be checked")
 		w.line("")
-		w.line("Mimir refused to count the series, probably because there are too many.")
+		w.line("%s refused to count the series, probably because there are too many.", r.Server)
 		w.line("")
 		w.metricTable("Metric", r.Unchecked)
 	}

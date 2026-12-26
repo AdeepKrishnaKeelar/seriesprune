@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestRules(t *testing.T) {
+func TestStored(t *testing.T) {
 	const twoNamespaces = `
 b:
   - name: g2
@@ -54,13 +54,38 @@ a:
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := client.Rules(t.Context())
+			got, err := client.Stored(t.Context())
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("Rules() error = %v, wantErr %v", err, tt.wantErr)
+				t.Fatalf("Stored() error = %v, wantErr %v", err, tt.wantErr)
 			}
 			if !slices.Equal(got, tt.want) {
-				t.Errorf("Rules() = %+v, want %+v", got, tt.want)
+				t.Errorf("Stored() = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRunning(t *testing.T) {
+	const answer = `{"status":"success","data":{"groups":[{"name":"g","file":"/rules.yaml","rules":[
+		{"type":"recording","name":"job:up:sum","query":"sum by (job) (up)","health":"ok"},
+		{"type":"alerting","name":"Down","query":"up == 0","state":"inactive","alerts":[]}]}]}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/rules" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer server.Close()
+	client, err := New(server.URL, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.Running(t.Context())
+	want := []Rule{
+		{Namespace: "/rules.yaml", Group: "g", Name: "job:up:sum", Expr: "sum by (job) (up)", Records: true},
+		{Namespace: "/rules.yaml", Group: "g", Name: "Down", Expr: "up == 0"},
+	}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("Running() = %+v, %v, want %+v", got, err, want)
 	}
 }

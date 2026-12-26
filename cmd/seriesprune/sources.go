@@ -28,37 +28,43 @@ const accessHelp = `It only ever sends GET requests. Tokens are read from the en
                                         It must be able to see every dashboard,
                                         including those in restricted folders.
   MIMIR_TOKEN or MIMIR_TOKEN_FILE       optional bearer token
+  PROMETHEUS_TOKEN or PROMETHEUS_TOKEN_FILE   the same
   LOKI_TOKEN or LOKI_TOKEN_FILE         optional bearer token`
 
 // sourceOptions say what to read.
 type sourceOptions struct {
+	serverOptions
+
 	grafanaURL   string
-	mimirURL     string
-	tenant       string
+	queryLogs    []string
 	lokiURL      string
 	lokiSelector string
 	lokiTenant   string
-	lokiDays     int
+	logDays      int
 }
 
 // addFlags adds the flags for the sources to a command.
 func (o *sourceOptions) addFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
 	flags.StringVar(&o.grafanaURL, "grafana-url", "", "Grafana to read dashboards and alert rules from")
-	flags.StringVar(&o.mimirURL, "mimir-url", "", "Mimir to read rules and series counts from, as in a Grafana data source (ends in /prometheus)")
-	flags.StringVar(&o.tenant, "tenant", "", "Mimir tenant (X-Scope-OrgID)")
-	flags.StringVar(&o.lokiURL, "loki-url", "", "Loki to read Mimir's query log from")
-	flags.StringVar(&o.lokiSelector, "loki-selector", "", `Loki selector for Mimir's logs, for example '{namespace="mimir"}'`)
+	o.serverOptions.addFlags(cmd)
+	flags.StringArrayVar(&o.queryLogs, "query-log", nil, "query log that a Prometheus has written, see query_log_file in its config (repeatable)")
+	flags.StringVar(&o.lokiURL, "loki-url", "", "Loki to read the query log of Mimir or Prometheus from")
+	flags.StringVar(&o.lokiSelector, "loki-selector", "", `Loki selector for the logs of Mimir or Prometheus, for example '{namespace="mimir"}'`)
 	flags.StringVar(&o.lokiTenant, "loki-tenant", "", "Loki tenant (X-Scope-OrgID)")
-	flags.IntVar(&o.lokiDays, "loki-days", 30, "how many days of query log to read")
+	flags.IntVar(&o.logDays, "log-days", 30, "how many days of query log to read")
+	cmd.MarkFlagsMutuallyExclusive("loki-url", "query-log")
 }
 
 func (o *sourceOptions) check() error {
 	if o.lokiURL != "" && o.lokiSelector == "" {
 		return errors.New(`--loki-url also needs --loki-selector, for example '{namespace="mimir"}'`)
 	}
-	if o.lokiDays < 1 {
-		return errors.New("--loki-days must be at least 1")
+	if len(o.queryLogs) > 0 && !o.isPrometheus() {
+		return errors.New("--query-log only works with --prometheus-url. Mimir's query log is read from Loki")
+	}
+	if o.logDays < 1 {
+		return errors.New("--log-days must be at least 1")
 	}
 	return nil
 }
@@ -75,7 +81,7 @@ type analysis struct {
 	// in the query log
 	shapes map[string]bool
 
-	mimir      *promapi.Client // nil if Mimir isn't read
+	server     *promapi.Client // Mimir or Prometheus; nil if neither is read
 	series     map[string]int  // active series per metric; nil if not read
 	recorded   map[string]bool // metrics that are made by recording rules
 	keepLabels map[string]bool // labels whose values a dashboard lists for all metrics together
@@ -109,12 +115,12 @@ func readSources(ctx context.Context, log io.Writer, opts sourceOptions) (*analy
 			return nil, err
 		}
 	}
-	if opts.mimirURL != "" {
-		if err := a.addMimir(ctx, opts.mimirURL, opts.tenant); err != nil {
+	if opts.url() != "" {
+		if err := a.addServer(ctx, opts.serverOptions); err != nil {
 			return nil, err
 		}
 	}
-	if opts.lokiURL != "" {
+	if opts.lokiURL != "" || len(opts.queryLogs) > 0 {
 		if err := a.addQueryLog(ctx, opts); err != nil {
 			return nil, err
 		}
@@ -122,7 +128,7 @@ func readSources(ctx context.Context, log io.Writer, opts sourceOptions) (*analy
 	for _, m := range a.mentions {
 		a.model.Add(m.source, a.mentioned(m.query))
 	}
-	if err := a.resolveUnnamed(ctx); err != nil {
+	if err := a.resolveUnnamed(ctx, opts.name()); err != nil {
 		return nil, err
 	}
 	if a.unreadable > 0 {
@@ -169,14 +175,14 @@ func (a *analysis) mentioned(query string) []promql.Selector {
 	return selectors
 }
 
-// resolveUnnamed asks Mimir which metrics selectors without a metric name read.
+// resolveUnnamed asks the server which metrics selectors without a metric name read.
 // {job="api"} reads the metrics of one job, and counts as use of those. But
 // {__name__=~".+"} reads everything. Counting that as use would mean that
 // nothing is ever unused, so the source goes to anyMetric instead.
-func (a *analysis) resolveUnnamed(ctx context.Context) error {
+func (a *analysis) resolveUnnamed(ctx context.Context, server string) error {
 	found := map[string][]string{} // the same selector is often used many times
 	for _, use := range a.unnamed {
-		if a.mimir == nil {
+		if a.server == nil {
 			a.model.Add(use.source, []promql.Selector{use.selector})
 			continue
 		}
@@ -184,8 +190,8 @@ func (a *analysis) resolveUnnamed(ctx context.Context) error {
 			names, known := found[lookup]
 			if !known && lookup != "" {
 				var err error
-				if names, err = a.mimir.MetricNames(ctx, lookup); err != nil {
-					return fmt.Errorf("reading Mimir: finding the metrics of a query: %w", err)
+				if names, err = a.server.MetricNames(ctx, lookup); err != nil {
+					return fmt.Errorf("reading %s: finding the metrics of a query: %w", server, err)
 				}
 				names = slices.DeleteFunc(names, func(name string) bool { _, ok := a.series[name]; return !ok })
 				found[lookup] = names
@@ -213,12 +219,15 @@ func (a *analysis) addShape(query string) {
 
 // warnMissing warns about sources that aren't read.
 func (a *analysis) warnMissing(opts sourceOptions) {
-	for _, source := range []struct{ flag, url string }{
-		{"--grafana-url", opts.grafanaURL},
-		{"--loki-url", opts.lokiURL},
-	} {
-		if source.url == "" {
-			a.warn("no %s given. Metrics that are only used there are shown as unused.", source.flag)
+	const text = "no %s given. Metrics that are only used there are shown as unused."
+	if opts.grafanaURL == "" {
+		a.warn(text, "--grafana-url")
+	}
+	if opts.lokiURL == "" && len(opts.queryLogs) == 0 {
+		if opts.isPrometheus() {
+			a.warn(text, "--loki-url or --query-log")
+		} else {
+			a.warn(text, "--loki-url")
 		}
 	}
 }
@@ -281,20 +290,34 @@ func (a *analysis) addGrafana(ctx context.Context, url string) error {
 	return nil
 }
 
-// addMimir adds the use by recording and alerting rules stored in Mimir, and
-// reads the number of series per metric.
-func (a *analysis) addMimir(ctx context.Context, url, tenant string) error {
-	token, err := secret("MIMIR_TOKEN")
+// addServer adds the use by recording and alerting rules in Mimir or
+// Prometheus, and reads the number of series per metric.
+func (a *analysis) addServer(ctx context.Context, opts serverOptions) error {
+	name := opts.name()
+	var err error
+	if a.server, err = opts.connect(ctx); err != nil {
+		return err
+	}
+	token, err := opts.token()
 	if err != nil {
 		return err
 	}
-	rulerClient, err := ruler.New(url, token, tenant)
+	rulerClient, err := ruler.New(opts.url(), token, opts.tenant)
 	if err != nil {
-		return fmt.Errorf("--mimir-url: %w", err)
+		return fmt.Errorf("%s: %w", opts.flag(), err)
 	}
-	rules, err := rulerClient.Rules(ctx)
+	cardinalityClient, err := cardinality.New(opts.url(), token, opts.tenant)
 	if err != nil {
-		return fmt.Errorf("reading Mimir: %w", err)
+		return fmt.Errorf("%s: %w", opts.flag(), err)
+	}
+	readRules, countSeries := rulerClient.Stored, cardinalityClient.FromMimir
+	if opts.isPrometheus() {
+		readRules, countSeries = rulerClient.Running, cardinalityClient.FromPrometheus
+	}
+
+	rules, err := readRules(ctx)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", name, err)
 	}
 	for _, r := range rules {
 		if r.Records {
@@ -313,46 +336,57 @@ func (a *analysis) addMimir(ctx context.Context, url, tenant string) error {
 	a.checked.Rules = len(rules)
 	fmt.Fprintf(a.log, "Read %d rules.\n", len(rules))
 
-	cardinalityClient, err := cardinality.New(url, token, tenant)
-	if err != nil {
-		return fmt.Errorf("--mimir-url: %w", err)
-	}
-	a.series, err = cardinalityClient.SeriesCounts(ctx)
-	if err != nil {
-		return fmt.Errorf("reading Mimir: %w", err)
+	if a.series, err = countSeries(ctx); err != nil {
+		return fmt.Errorf("reading %s: %w", name, err)
 	}
 	total := 0
 	for _, n := range a.series {
 		total += n
 	}
-	fmt.Fprintf(a.log, "Mimir has %d metrics with %d active series.\n", len(a.series), total)
-
-	if a.mimir, err = promapi.New(url, token, tenant); err != nil {
-		return fmt.Errorf("--mimir-url: %w", err)
+	fmt.Fprintf(a.log, "%s has %d metrics with %d active series.\n", name, len(a.series), total)
+	if opts.isPrometheus() {
+		a.warnCopies(ctx, len(rules))
 	}
 	return nil
 }
 
-// addQueryLog adds the queries that were really run, from Mimir's log in Loki.
-// Call it last: it tells queries of dashboards, rules and alerts from others by
-// comparing them with those already read.
+// warnCopies warns about use of a Prometheus that can't be seen from it. If one
+// of the questions fails, for example because a proxy forbids it, the answer
+// must not be taken for a no.
+func (a *analysis) warnCopies(ctx context.Context, rules int) {
+	const unseen = "What uses them there is not known here, and dropping a metric removes it there too."
+	switch copies, err := a.server.SendsCopies(ctx); {
+	case err != nil:
+		a.warn("can't find out whether Prometheus sends its metrics elsewhere (remote_write): %v", err)
+	case copies:
+		a.warn("Prometheus sends its metrics to another system (remote_write). %s", unseen)
+	}
+	switch others, err := a.server.IsReadByOthers(ctx); {
+	case err != nil:
+		a.warn("can't find out whether other systems read from Prometheus: %v", err)
+	case others:
+		a.warn("another system, such as Thanos or another Prometheus, has read metrics from this one in the last day (/federate or remote read). %s", unseen)
+	}
+	if rules == 0 {
+		a.warn("Prometheus has no rules. If they run somewhere else, such as in Thanos, metrics that only they use are shown as unused.")
+	}
+}
+
+// addQueryLog adds the queries that were really run, from the log of Mimir or
+// Prometheus. Call it last: it tells queries of dashboards, rules and alerts
+// from others by comparing them with those already read.
 func (a *analysis) addQueryLog(ctx context.Context, opts sourceOptions) error {
-	token, err := secret("LOKI_TOKEN")
+	end := time.Now()
+	start := end.AddDate(0, 0, -opts.logDays)
+	var log querylog.Log
+	var err error
+	if len(opts.queryLogs) > 0 {
+		log, err = readQueryLogFiles(opts.queryLogs, start)
+	} else {
+		log, err = readLoki(ctx, opts, start, end)
+	}
 	if err != nil {
 		return err
-	}
-	client, err := querylog.New(opts.lokiURL, token, opts.lokiTenant)
-	if err != nil {
-		return fmt.Errorf("--loki-url: %w", err)
-	}
-	end := time.Now()
-	start := end.AddDate(0, 0, -opts.lokiDays)
-	log, err := client.Read(ctx, opts.lokiSelector, opts.tenant, start, end)
-	if err != nil {
-		return fmt.Errorf("reading Loki: %w", err)
-	}
-	if log.Oldest.IsZero() {
-		return errors.New("reading Loki: no query log found: check --loki-selector, --loki-tenant and --tenant")
 	}
 
 	runs, others := 0, 0
@@ -360,7 +394,7 @@ func (a *analysis) addQueryLog(ctx context.Context, opts sourceOptions) error {
 		runs += q.Count
 		selectors, err := promql.Analyze(q.Expr)
 		if err != nil {
-			if !q.Failed { // a query that Mimir didn't understand either uses nothing
+			if !q.Failed { // a query that never worked uses nothing
 				a.unreadable++
 				a.model.AddOthers(usage.Logged{Count: q.Count, Last: q.Last}, a.mentioned(q.Expr))
 				a.warn("a query in the query log: %v", err)
@@ -384,9 +418,55 @@ func (a *analysis) addQueryLog(ctx context.Context, opts sourceOptions) error {
 		fmt.Fprintf(a.log, "%d of them are not in any dashboard, rule or alert that was read (\"other queries\").\n", others)
 	}
 	if log.Oldest.After(start.Add(24 * time.Hour)) {
-		a.warn("the query log is shorter than %d days. Metrics that were only queried before it starts are not known.", opts.lokiDays)
+		a.warn("the query log is shorter than %d days. Metrics that were only queried before it starts are not known.", opts.logDays)
 	}
 	return nil
+}
+
+func readLoki(ctx context.Context, opts sourceOptions, start, end time.Time) (querylog.Log, error) {
+	token, err := secret("LOKI_TOKEN")
+	if err != nil {
+		return querylog.Log{}, err
+	}
+	client, err := querylog.New(opts.lokiURL, token, opts.lokiTenant)
+	if err != nil {
+		return querylog.Log{}, fmt.Errorf("--loki-url: %w", err)
+	}
+	var log querylog.Log
+	if opts.isPrometheus() {
+		log, err = client.ReadPrometheus(ctx, opts.lokiSelector, start, end)
+	} else {
+		log, err = client.ReadMimir(ctx, opts.lokiSelector, opts.tenant, start, end)
+	}
+	switch {
+	case err != nil:
+		return log, fmt.Errorf("reading Loki: %w", err)
+	case log.Oldest.IsZero() && opts.isPrometheus():
+		return log, errors.New("reading Loki: no query log found: check --loki-selector, --loki-tenant and query_log_file in the config of Prometheus")
+	case log.Oldest.IsZero():
+		return log, errors.New("reading Loki: no query log found: check --loki-selector, --loki-tenant and --tenant")
+	}
+	return log, nil
+}
+
+func readQueryLogFiles(paths []string, start time.Time) (querylog.Log, error) {
+	var files []io.Reader
+	for _, path := range paths {
+		file, err := os.Open(path) //nolint:gosec // the user chooses the file
+		if err != nil {
+			return querylog.Log{}, fmt.Errorf("--query-log: %w", err)
+		}
+		defer file.Close()
+		files = append(files, file)
+	}
+	log, err := querylog.ReadFiles(files, start)
+	if err != nil {
+		return log, fmt.Errorf("--query-log: %w", err)
+	}
+	if log.Oldest.IsZero() {
+		return log, errors.New("--query-log: no queries found that were sent to Prometheus in the last days (see --log-days)")
+	}
+	return log, nil
 }
 
 // secret reads a secret from the environment variable name, or from the file

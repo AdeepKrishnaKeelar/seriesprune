@@ -3,6 +3,7 @@ package cardinality
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -58,7 +59,7 @@ func TestSeriesCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := client.SeriesCounts(t.Context())
+	got, err := client.FromMimir(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +79,32 @@ func TestSeriesCountsIncomplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.SeriesCounts(t.Context()); err == nil || !strings.Contains(err.Error(), "2 of 3 metrics") {
+	if _, err := client.FromMimir(t.Context()); err == nil || !strings.Contains(err.Error(), "2 of 3 metrics") {
 		t.Errorf("error = %v, want it to say that the answer is incomplete", err)
+	}
+}
+
+func TestFromPrometheus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/label/__name__/values":
+			fmt.Fprint(w, `{"data":["a","b.c","gone"]}`)
+		case "/api/v1/query":
+			if want := `count by (__name__) ({__name__=~"a|b\\.c|gone"}) # seriesprune`; r.FormValue("query") != want {
+				t.Errorf("query = %s, want %s", r.FormValue("query"), want)
+			}
+			fmt.Fprint(w, `{"data":{"resultType":"vector","result":[{"metric":{"__name__":"a"},"value":[1.5,"1234567"]},{"metric":{"__name__":"b.c"},"value":[1.5,"2"]}]}}`)
+		default:
+			t.Errorf("path = %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client, err := New(server.URL, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.FromPrometheus(t.Context())
+	if want := map[string]int{"a": 1234567, "b.c": 2}; err != nil || !maps.Equal(got, want) {
+		t.Errorf("FromPrometheus() = %v, %v, want %v", got, err, want)
 	}
 }

@@ -1,0 +1,129 @@
+# The Prometheus Operator with one Prometheus, as many people run it. It is
+# independent of Mimir and scrapes the same targets. Testbed only.
+#
+# Everything else in this chart is off, because the testbed has it already.
+fullnameOverride: prometheus
+crds:
+  enabled: false # installed on their own, for the Target Allocator
+
+defaultRules:
+  create: false # testbed/load.sh loads the same rules as into Mimir
+alertmanager:
+  enabled: false
+grafana:
+  enabled: false
+kubeStateMetrics:
+  enabled: false
+nodeExporter:
+  enabled: false
+kubeApiServer:
+  enabled: false
+coreDns:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+# A ServiceMonitor for the kubelet would also be read by the Target Allocator,
+# which has the kubelet in its config already. See additionalScrapeConfigs.
+kubelet:
+  enabled: false
+
+prometheusOperator:
+  kubeletService:
+    enabled: false
+  admissionWebhooks:
+    enabled: false
+  tls:
+    enabled: false
+  serviceMonitor:
+    selfMonitor: false
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 30s
+    retention: 1d
+    # Every query is written to the log of the pod, and so gets to Loki.
+    queryLogFile: /dev/stdout
+    # All ServiceMonitors, PodMonitors and rules in the cluster.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 1Gi
+    # The same jobs as in manifests/otel-collectors.yaml.
+    additionalScrapeConfigs:
+      - job_name: kubelet
+        scheme: https
+        authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        kubernetes_sd_configs: &nodes
+          - role: node
+        relabel_configs:
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/$1/proxy/metrics
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: node
+          - target_label: metrics_path
+            replacement: /metrics
+      - job_name: cadvisor
+        scheme: https
+        authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        kubernetes_sd_configs: *nodes
+        relabel_configs:
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/$1/proxy/metrics/cadvisor
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: node
+          - target_label: job
+            replacement: kubelet
+          - target_label: metrics_path
+            replacement: /metrics/cadvisor
+
+# The kubelet is read through the Kubernetes API server.
+extraManifests:
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: prometheus-kubelet
+    rules:
+      - apiGroups: [""]
+        resources: [nodes/proxy]
+        verbs: [get]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: prometheus-kubelet
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: prometheus-kubelet
+    subjects:
+      - kind: ServiceAccount
+        name: prometheus-prometheus
+        namespace: monitoring

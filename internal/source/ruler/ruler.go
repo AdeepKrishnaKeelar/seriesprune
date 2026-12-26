@@ -1,4 +1,4 @@
-// Package ruler reads recording and alerting rules from the Mimir ruler.
+// Package ruler reads recording and alerting rules from Mimir or Prometheus.
 package ruler
 
 import (
@@ -14,20 +14,20 @@ import (
 
 // Rule is one recording or alerting rule.
 type Rule struct {
-	Namespace string
+	Namespace string // in Prometheus, the file
 	Group     string
 	Name      string // the recorded metric, or the name of the alert
 	Expr      string // PromQL
 	Records   bool   // a recording rule: its result is stored as the metric Name
 }
 
-// Client reads rules from one Mimir tenant.
+// Client reads rules from one Prometheus, or one Mimir tenant.
 type Client struct {
 	api *httpapi.Client
 }
 
-// New returns a client for Mimir's Prometheus API, for example
-// http://mimir:8080/prometheus. tenant may be empty if Mimir has no tenants.
+// New returns a client for a Prometheus, or for Mimir's Prometheus API, for
+// example http://mimir:8080/prometheus. tenant is for Mimir, and may be empty.
 func New(baseURL, token, tenant string) (*Client, error) {
 	api, err := httpapi.New(baseURL, httpapi.Header(token, tenant))
 	if err != nil {
@@ -36,12 +36,12 @@ func New(baseURL, token, tenant string) (*Client, error) {
 	return &Client{api: api}, nil
 }
 
-// Rules returns all rules of the tenant.
+// Stored returns all rules of a Mimir tenant.
 //
 // It reads the stored rules (config/v1/rules) and not the ones being evaluated
 // (api/v1/rules): the latter stays empty, without an error, until the ruler has
 // loaded them, and a missed rule could make a needed metric look unused.
-func (c *Client) Rules(ctx context.Context) ([]Rule, error) {
+func (c *Client) Stored(ctx context.Context) ([]Rule, error) {
 	body, err := c.api.Get(ctx, "config/v1/rules", nil)
 	if err != nil {
 		return nil, fmt.Errorf("reading rules: %w", err)
@@ -71,6 +71,36 @@ func (c *Client) Rules(ctx context.Context) ([]Rule, error) {
 					Records:   r.Record != "",
 				})
 			}
+		}
+	}
+	return rules, nil
+}
+
+// Running returns the rules that a Prometheus runs. It has no list of stored
+// rules, but unlike Mimir it only answers once it has loaded them all.
+func (c *Client) Running(ctx context.Context) ([]Rule, error) {
+	var response struct {
+		Data struct {
+			Groups []struct {
+				Name  string `json:"name"`
+				File  string `json:"file"`
+				Rules []struct {
+					Type  string `json:"type"`
+					Name  string `json:"name"`
+					Query string `json:"query"`
+				} `json:"rules"`
+			} `json:"groups"`
+		} `json:"data"`
+	}
+	if err := c.api.GetJSON(ctx, "api/v1/rules", nil, &response); err != nil {
+		return nil, fmt.Errorf("reading rules: %w", err)
+	}
+	var rules []Rule
+	for _, group := range response.Data.Groups {
+		for _, r := range group.Rules {
+			rules = append(rules, Rule{
+				Namespace: group.File, Group: group.Name, Name: r.Name, Expr: r.Query, Records: r.Type == "recording",
+			})
 		}
 	}
 	return rules, nil

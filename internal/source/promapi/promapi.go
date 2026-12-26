@@ -1,5 +1,5 @@
-// Package promapi asks Mimir about metrics through the standard Prometheus
-// query API: what their labels and types are, and how many series they have.
+// Package promapi asks Mimir or Prometheus about metrics through the standard
+// Prometheus query API: what their labels and types are, and how many series they have.
 package promapi
 
 import (
@@ -10,12 +10,15 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/djordjelakicevic/seriesprune/internal/source/httpapi"
 )
 
-// Client reads from one Mimir tenant.
+// Client reads from one Prometheus, or one Mimir tenant.
 type Client struct {
 	api *httpapi.Client
 
@@ -24,14 +27,53 @@ type Client struct {
 	now time.Time
 }
 
-// New returns a client for Mimir's Prometheus API, for example
-// http://mimir:8080/prometheus. tenant may be empty if Mimir has no tenants.
+// New returns a client for a Prometheus, or for Mimir's Prometheus API, for
+// example http://mimir:8080/prometheus. tenant is for Mimir, and may be empty.
 func New(baseURL, token, tenant string) (*Client, error) {
 	api, err := httpapi.New(baseURL, httpapi.Header(token, tenant))
 	if err != nil {
 		return nil, err
 	}
 	return &Client{api: api, now: time.Now()}, nil
+}
+
+// IsMimir says whether the server is a Mimir.
+func (c *Client) IsMimir(ctx context.Context) (bool, error) {
+	var response struct {
+		Data struct {
+			Application string `json:"application"` // Prometheus doesn't have it
+		} `json:"data"`
+	}
+	err := c.api.GetJSON(ctx, "api/v1/status/buildinfo", nil, &response)
+	return strings.Contains(response.Data.Application, "Mimir"), err
+}
+
+// SendsCopies says whether a Prometheus sends its metrics to another system,
+// through remote_write.
+func (c *Client) SendsCopies(ctx context.Context) (bool, error) {
+	var response struct {
+		Data struct {
+			YAML string `json:"yaml"`
+		} `json:"data"`
+	}
+	if err := c.api.GetJSON(ctx, "api/v1/status/config", nil, &response); err != nil {
+		return false, err
+	}
+	var config struct {
+		RemoteWrite []struct{} `yaml:"remote_write"`
+	}
+	if err := yaml.Unmarshal([]byte(response.Data.YAML), &config); err != nil {
+		return false, errors.New("the answer is not the expected YAML") // the YAML error could quote the config
+	}
+	return len(config.RemoteWrite) > 0, nil
+}
+
+// IsReadByOthers says whether other systems, such as Thanos or another
+// Prometheus, read whole metrics from a Prometheus in the last day. This is not
+// in its query log. It is only known if the Prometheus scrapes itself.
+func (c *Client) IsReadByOthers(ctx context.Context) (bool, error) {
+	n, err := c.Value(ctx, `count(increase(prometheus_http_requests_total{handler=~"/federate|/api/v1/read"}[1d]) > 0)`)
+	return n > 0, err
 }
 
 // MetricNames returns the metrics of the last hour that a selector such as
@@ -68,7 +110,7 @@ func (c *Client) names(ctx context.Context, path, selector string) ([]string, er
 }
 
 // Types returns the type of each metric, such as "counter" or "gauge", as far
-// as Mimir knows them. Not every setup sends types to Mimir. A metric with
+// as the server knows them. Not every setup sends types to Mimir. A metric with
 // different types in different places gets the type "unknown".
 func (c *Client) Types(ctx context.Context) (map[string]string, error) {
 	var response struct {
@@ -108,7 +150,7 @@ func (c *Client) Value(ctx context.Context, query string) (int, error) {
 		} `json:"data"`
 	}
 	err := c.api.GetJSON(ctx, "api/v1/query", url.Values{
-		"query": {query},
+		"query": {query + httpapi.QueryMark},
 		"time":  {strconv.FormatInt(c.now.Unix(), 10)},
 	}, &response)
 	if err != nil || len(response.Data.Result) == 0 {

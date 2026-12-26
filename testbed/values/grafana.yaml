@@ -1,4 +1,4 @@
-# Grafana with Mimir and Loki provisioned as data sources. Testbed only.
+# Grafana with Mimir, Prometheus and Loki provisioned as data sources. Testbed only.
 #
 # Admin password: not set here. The chart generates a random one into the
 # Secret grafana/grafana; `make testbed-status` shows how to read it.
@@ -29,6 +29,14 @@ datasources:
           httpHeaderName1: X-Scope-OrgID
         secureJsonData:
           httpHeaderValue1: demo # tenant id, not a secret
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus-prometheus.monitoring.svc:9090
+        jsonData:
+          prometheusType: Prometheus
+          httpMethod: POST
       - name: Loki
         uid: loki
         type: loki

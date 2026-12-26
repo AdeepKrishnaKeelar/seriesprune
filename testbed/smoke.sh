@@ -2,6 +2,7 @@
 # End-to-end check of both pipelines:
 #   metrics: ServiceMonitor -> Target Allocator -> agent -> gateway -> Mimir
 #   logs:    Mimir's log file -> logs collector -> Loki
+#   Prometheus scrapes on its own
 # Passes when Mimir (tenant $TENANT) has `up` series for the scraped jobs.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -11,8 +12,10 @@ require_running
 
 PORT=18080
 LOKI_PORT=18083
+PROMETHEUS_PORT=18084
 forward mimir mimir "$PORT" 8080
 forward loki loki "$LOKI_PORT" 3100
+forward monitoring prometheus-prometheus "$PROMETHEUS_PORT" 9090
 
 query() {
   curl -sS --fail -H "X-Scope-OrgID: $TENANT" \
@@ -35,6 +38,11 @@ for i in $(seq 36); do
   ((i % 6 == 0)) && log "still waiting ($((i * 5))s)"
 done
 [[ -n $jobs ]] || die "no 'up' series reached Mimir; check: kubectl -n otel logs deploy/agent-targetallocator; kubectl -n otel logs ds/agent-collector"
+
+targets=$(curl -sS --fail --data-urlencode 'query=count(up == 1)' "http://localhost:$PROMETHEUS_PORT/api/v1/query" | python3 -I -c \
+  'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else 0)')
+((targets > 0)) || die "Prometheus scrapes nothing; check: kubectl -n monitoring logs prometheus-prometheus-prometheus-0"
+log "OK: Prometheus has $targets targets up"
 
 # The queries above must show up in Loki, because Mimir logs every query.
 log "waiting for Mimir's query log in Loki"

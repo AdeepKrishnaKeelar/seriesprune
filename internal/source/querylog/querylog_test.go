@@ -35,7 +35,7 @@ func fakeLoki(t *testing.T, lines []line) *Client {
 	return client
 }
 
-func TestRead(t *testing.T) {
+func TestReadMimir(t *testing.T) {
 	at := func(hours int) time.Time { return start.Add(time.Duration(hours) * time.Hour) }
 	client := fakeLoki(t, []line{
 		{at(1), `success /prometheus/api/v1/query up`},
@@ -48,9 +48,10 @@ func TestRead(t *testing.T) {
 		{at(30), `success /prometheus/api/v1/query_range up`},
 		{at(31), "success /prometheus/api/v1/query sum(\n  up\n)"},
 		{at(47), `failed /prometheus/api/v1/query up`},
+		{at(47), `success /api/v1/query count({__name__="ours"}) # seriesprune`},
 		{at(48), `success /prometheus/api/v1/query too_late`},
 	})
-	got, err := client.Read(t.Context(), `{a="b"}`, "", start, at(48))
+	got, err := client.ReadMimir(t.Context(), `{a="b"}`, "", start, at(48))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +71,7 @@ func TestRead(t *testing.T) {
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Read() =\n%+v\nwant\n%+v", got, want)
+		t.Errorf("ReadMimir() =\n%+v\nwant\n%+v", got, want)
 	}
 }
 
@@ -81,7 +82,7 @@ func TestReadManyLines(t *testing.T) {
 		// Groups of 7 lines have exactly the same time.
 		lines = append(lines, line{start.Add(time.Duration(i/7) * time.Millisecond), "success /api/v1/query up"})
 	}
-	got, err := fakeLoki(t, lines).Read(t.Context(), `{a="b"}`, "", start, start.Add(window))
+	got, err := fakeLoki(t, lines).ReadMimir(t.Context(), `{a="b"}`, "", start, start.Add(window))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,11 +91,19 @@ func TestReadManyLines(t *testing.T) {
 	}
 }
 
-func TestLogQL(t *testing.T) {
+func TestMimirLogQL(t *testing.T) {
 	want := `{app="mimir"} |= "query stats" | logfmt user, user_agent, path, status, param_query | user_agent!~"seriesprune.*"` +
 		` | user=~"(.*\\|)?team\\.a(\\|.*)?"` +
 		` | line_format "{{.status}} {{.path}} {{if .param_query}}{{.param_query}}{{else}}{{__line__}}{{end}}" | keep none`
-	if got := logQL(`{app="mimir"}`, "team.a"); got != want {
-		t.Errorf("logQL() =\n%s\nwant\n%s", got, want)
+	if got := mimirLogQL(`{app="mimir"}`, "team.a"); got != want {
+		t.Errorf("mimirLogQL() =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestPrometheusLogQL(t *testing.T) {
+	want := `{app="prometheus"} |= "\"httpRequest\"" | json query="params.query", path="httpRequest.path", failure="error"` +
+		` | line_format "{{if .failure}}failed{{else}}success{{end}} {{.path}} {{if .query}}{{.query}}{{else}}{{__line__}}{{end}}" | keep none`
+	if got := prometheusLogQL(`{app="prometheus"}`); got != want {
+		t.Errorf("prometheusLogQL() =\n%s\nwant\n%s", got, want)
 	}
 }

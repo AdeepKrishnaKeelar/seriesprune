@@ -19,23 +19,23 @@ import (
 )
 
 // concurrency is the number of metrics that are checked at the same time. The
-// questions are real queries, so more would be felt by the users of Mimir.
+// questions are real queries, so more would be felt by other users of the server.
 const concurrency = 4
 
-// Mimir answers questions about metrics. It is implemented by promapi.Client.
-type Mimir interface {
+// Server answers questions about metrics. It is implemented by promapi.Client.
+type Server interface {
 	LabelNames(ctx context.Context, metric string) ([]string, error)
 	Value(ctx context.Context, query string) (int, error)
 }
 
 // addLabels looks for labels that no query needs and that cost series.
-func (r *Report) addLabels(ctx context.Context, in Input, families []family, mimir Mimir) error {
-	target, err := targetLabels(ctx, mimir)
+func (r *Report) addLabels(ctx context.Context, in Input, families []family, server Server) error {
+	target, err := targetLabels(ctx, server)
 	if err != nil {
 		return fmt.Errorf("finding out what identifies a target: %w", err)
 	}
 	if target == nil {
-		r.Warnings = append(r.Warnings, "Mimir has no metric \"up\", so scrape targets can't be told apart. No labels are recommended for removal.")
+		r.Warnings = append(r.Warnings, in.Server+" has no metric \"up\", so scrape targets can't be told apart. No labels are recommended for removal.")
 	}
 
 	var mu sync.Mutex // protects r
@@ -47,10 +47,10 @@ func (r *Report) addLabels(ctx context.Context, in Input, families []family, mim
 			continue
 		}
 		group.Go(func() error {
-			drop, aggregate, err := c.check(ctx, mimir, target)
+			drop, aggregate, err := c.check(ctx, server, target)
 			mu.Lock()
 			defer mu.Unlock()
-			// Mimir refuses queries over too many series. That says nothing
+			// The server refuses queries over too many series. That says nothing
 			// about the other metrics, so continue with those.
 			var status httpapi.StatusError
 			if errors.As(err, &status) {
@@ -81,18 +81,18 @@ func (r *Report) addLabels(ctx context.Context, in Input, families []family, mim
 // several times with different paths. The metric "up" has exactly one series
 // per target, so it shows which labels are needed. The result is nil if there
 // is no such metric.
-func targetLabels(ctx context.Context, mimir Mimir) ([]string, error) {
+func targetLabels(ctx context.Context, server Server) ([]string, error) {
 	up := []string{"up"}
-	targets, err := count(ctx, mimir, up, nil)
+	targets, err := count(ctx, server, up, nil)
 	if err != nil || targets == 0 {
 		return nil, err
 	}
-	names, err := mimir.LabelNames(ctx, "up")
+	names, err := server.LabelNames(ctx, "up")
 	if err != nil {
 		return nil, err
 	}
 	others := without(names, []string{"job", "instance"})
-	unneeded, err := largestWithout(ctx, mimir, up, others, targets)
+	unneeded, err := largestWithout(ctx, server, up, others, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -101,11 +101,11 @@ func targetLabels(ctx context.Context, mimir Mimir) ([]string, error) {
 
 // largestWithout returns labels that can be removed together without having
 // fewer than the given number of series left.
-func largestWithout(ctx context.Context, mimir Mimir, metrics, labels []string, series int) ([]string, error) {
+func largestWithout(ctx context.Context, server Server, metrics, labels []string, series int) ([]string, error) {
 	var removed []string
 	for _, label := range labels {
 		try := append(slices.Clone(removed), label)
-		n, err := count(ctx, mimir, metrics, try)
+		n, err := count(ctx, server, metrics, try)
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +142,7 @@ func candidate(in Input, f family) (c labelCandidate, ok bool) {
 		if !m.Used() {
 			continue // will be dropped as a whole
 		}
-		if m.AllLabels || m.EachSeries || notScraped(m.Name) != "" {
+		if m.AllLabels || m.EachSeries || notScraped(m.Name, in.Server) != "" {
 			return c, false
 		}
 		c.names = append(c.names, m.Name)
@@ -158,7 +158,7 @@ func candidate(in Input, f family) (c labelCandidate, ok bool) {
 	return c, c.series > 1
 }
 
-// typeOf returns the type of a family. If Mimir doesn't know it, the name often
+// typeOf returns the type of a family. If the server doesn't know it, the name often
 // tells: counters end in _total.
 func typeOf(types map[string]string, f family) string {
 	for _, name := range append([]string{f.name}, partNames(f)...) {
@@ -194,10 +194,10 @@ func partNames(f family) []string {
 // series at once, so whatever scrapes it can add them up. aggregate is what can
 // be saved on top of that by adding up series of different targets. This needs
 // a program that sees all of them. Both are nil if there is nothing to save.
-func (c labelCandidate) check(ctx context.Context, mimir Mimir, target []string) (drop, aggregate *LabelDrop, err error) {
+func (c labelCandidate) check(ctx context.Context, server Server, target []string) (drop, aggregate *LabelDrop, err error) {
 	all := map[string]bool{}
 	for _, name := range c.names {
-		names, err := mimir.LabelNames(ctx, name)
+		names, err := server.LabelNames(ctx, name)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -211,7 +211,7 @@ func (c labelCandidate) check(ctx context.Context, mimir Mimir, target []string)
 		return nil, nil, nil
 	}
 
-	before, err := count(ctx, mimir, c.names, nil)
+	before, err := count(ctx, server, c.names, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -220,17 +220,17 @@ func (c labelCandidate) check(ctx context.Context, mimir Mimir, target []string)
 	// Without job and instance on the metric, there is no telling which series
 	// come from the same target.
 	if target != nil && all["job"] && all["instance"] {
-		if dropped, left, err = c.cheapest(ctx, mimir, nil, without(unneeded, target), before); err != nil {
+		if dropped, left, err = c.cheapest(ctx, server, nil, without(unneeded, target), before); err != nil {
 			return nil, nil, err
 		}
 		if left < before {
 			drop = c.result(dropped, needed, all, before, left)
-			if drop.Reason, err = c.doubt(ctx, mimir, dropped); err != nil {
+			if drop.Reason, err = c.doubt(ctx, server, dropped); err != nil {
 				return nil, nil, err
 			}
 		}
 	}
-	labels, after, err := c.cheapest(ctx, mimir, dropped, without(unneeded, dropped), left)
+	labels, after, err := c.cheapest(ctx, server, dropped, without(unneeded, dropped), left)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -242,7 +242,7 @@ func (c labelCandidate) check(ctx context.Context, mimir Mimir, target []string)
 
 // doubt returns why adding up the series without the given labels may be wrong,
 // or "" if there is no reason to think so.
-func (c labelCandidate) doubt(ctx context.Context, mimir Mimir, labels []string) (string, error) {
+func (c labelCandidate) doubt(ctx context.Context, server Server, labels []string) (string, error) {
 	if c.kind != "counter" && c.kind != "histogram" {
 		return "not known to be a counter or a histogram", nil
 	}
@@ -254,7 +254,7 @@ func (c labelCandidate) doubt(ctx context.Context, mimir Mimir, labels []string)
 			metric = name
 		}
 	}
-	n, err := mimir.Value(ctx, fallingSums(metric, labels))
+	n, err := server.Value(ctx, fallingSums(metric, labels))
 	if err != nil {
 		return "", err
 	}
@@ -284,11 +284,11 @@ func fallingSums(metric string, labels []string) string {
 // labels don't make a difference, because they have the same value on all
 // series of a target. Those are left out of the result: removing them saves
 // nothing.
-func (c labelCandidate) cheapest(ctx context.Context, mimir Mimir, removed, labels []string, before int) ([]string, int, error) {
+func (c labelCandidate) cheapest(ctx context.Context, server Server, removed, labels []string, before int) ([]string, int, error) {
 	if len(labels) == 0 {
 		return nil, before, nil
 	}
-	left, err := count(ctx, mimir, c.names, slices.Concat(removed, labels))
+	left, err := count(ctx, server, c.names, slices.Concat(removed, labels))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -298,7 +298,7 @@ func (c labelCandidate) cheapest(ctx context.Context, mimir Mimir, removed, labe
 	needed := labels
 	for _, label := range labels {
 		try := without(needed, []string{label})
-		n, err := count(ctx, mimir, c.names, slices.Concat(removed, try))
+		n, err := count(ctx, server, c.names, slices.Concat(removed, try))
 		if err != nil {
 			return nil, 0, err
 		}
@@ -342,14 +342,14 @@ func quoteLabels(labels []string) string {
 
 // count returns how many series the metrics have together, once the given
 // labels are removed.
-func count(ctx context.Context, mimir Mimir, metrics, removed []string) (int, error) {
+func count(ctx context.Context, server Server, metrics, removed []string) (int, error) {
 	total := 0
 	for _, metric := range metrics {
 		query := "count(" + promapi.Selector(metric) + ")"
 		if len(removed) > 0 {
 			query = fmt.Sprintf("count(count without (%s) (%s))", quoteLabels(removed), promapi.Selector(metric))
 		}
-		n, err := mimir.Value(ctx, query)
+		n, err := server.Value(ctx, query)
 		if err != nil {
 			return 0, err
 		}

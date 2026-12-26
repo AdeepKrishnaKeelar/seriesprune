@@ -16,6 +16,7 @@ Use the testbed kubeconfig (never your default one):
 Grafana   kubectl -n grafana port-forward svc/grafana 3000:80        -> http://localhost:3000  (user: admin)
           password: kubectl -n grafana get secret grafana -o jsonpath='{.data.admin-password}' | base64 -d
 Mimir     kubectl -n mimir port-forward svc/mimir 8080:8080          -> http://localhost:8080  (header X-Scope-OrgID: $TENANT)
+Prometheus kubectl -n monitoring port-forward svc/prometheus-prometheus 9090:9090 -> http://localhost:9090
 Loki      kubectl -n loki port-forward svc/loki 3100:3100            -> http://localhost:3100  (header X-Scope-OrgID: $TENANT)
 TA        kubectl -n otel port-forward svc/agent-targetallocator 8081:80 -> http://localhost:8081/jobs
 

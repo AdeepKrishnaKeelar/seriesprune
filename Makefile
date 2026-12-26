@@ -66,7 +66,7 @@ release-check: ## Validate .goreleaser.yaml and do a local snapshot build (no pu
 clean: ## Remove build output
 	rm -rf bin dist
 
-testbed-up: ## Create the kind testbed (Mimir, Loki, Grafana, OTel Operator)
+testbed-up: ## Create the kind testbed (Mimir, Prometheus, Loki, Grafana, OTel Operator)
 	./testbed/up.sh
 
 testbed-stop: ## Stop the testbed to free memory; testbed-up starts it again
@@ -78,7 +78,7 @@ testbed-down: ## Delete the kind testbed
 testbed-status: ## Show testbed pods and how to reach the UIs
 	./testbed/status.sh
 
-testbed-open: ## Make Grafana and Mimir reachable on localhost until Ctrl+C
+testbed-open: ## Make Grafana, Mimir and Prometheus reachable on localhost until Ctrl+C
 	./testbed/open.sh
 
 testbed-load: ## Reload the example dashboards and rules, and renew the Grafana token

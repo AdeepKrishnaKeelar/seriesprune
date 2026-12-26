@@ -90,7 +90,7 @@ func grid(labels ...string) []string {
 // Names of recording rules start with "rule:".
 func input(t *testing.T, f fakeMimir, queries map[string]string) Input {
 	t.Helper()
-	in := Input{Series: map[string]int{}, Recorded: map[string]bool{}}
+	in := Input{Server: "Mimir", Series: map[string]int{}, Recorded: map[string]bool{}}
 	var names []string
 	for name, series := range f {
 		in.Series[name] = len(series)

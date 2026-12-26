@@ -58,7 +58,12 @@ helm_install grafana grafana "$CHART_GRAFANA" grafana.yaml
 helm_install kube-state-metrics monitoring "$CHART_KUBE_STATE_METRICS" kube-state-metrics.yaml
 helm_install node-exporter monitoring "$CHART_NODE_EXPORTER" node-exporter.yaml
 
-# 6. Collectors + what they scrape ---------------------------------------------
+# 6. Prometheus, for users without Mimir. It scrapes the same as the collectors ---
+helm_install prometheus monitoring "$CHART_KUBE_PROMETHEUS" prometheus.yaml
+for _ in $(seq 60); do kubectl -n monitoring get statefulset/prometheus-prometheus-prometheus >/dev/null 2>&1 && break; sleep 2; done
+kubectl -n monitoring rollout status statefulset/prometheus-prometheus-prometheus --timeout=5m
+
+# 7. Collectors + what they scrape ---------------------------------------------
 log "otel collectors (agent DaemonSet + Target Allocator, gateway)"
 render "$TESTBED_DIR/manifests/otel-collectors.yaml" | kubectl apply -f -
 kubectl apply -f "$TESTBED_DIR/manifests/servicemonitors.yaml"
