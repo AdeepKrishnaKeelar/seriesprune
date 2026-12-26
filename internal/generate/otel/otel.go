@@ -86,7 +86,7 @@ func newPlan(r recommend.Report) (plan, Skipped) {
 // nothing that the collector could remove.
 func Write(out io.Writer, r recommend.Report) (skipped Skipped, ok bool, err error) {
 	p, skipped := newPlan(r)
-	if len(p.drop)+len(p.keepCount)+len(p.addUp) == 0 {
+	if p.empty() {
 		return skipped, false, nil
 	}
 	_, err = io.WriteString(out, p.config(r.Time))
@@ -100,54 +100,71 @@ const (
 	histogramsName = "filter/seriesprune-histograms"
 )
 
-func (p plan) config(date string) string {
-	split := set{} // histograms that are replaced by their count or sum
-	maps.Copy(split, p.keepCount)
+func (p plan) empty() bool { return len(p.drop)+len(p.keepCount)+len(p.addUp) == 0 }
 
-	// The steps only work in this order, so the names are listed in it.
+// names returns the processors that the plan needs. They only work in this order.
+func (p plan) names() []string {
 	names := []string{filterName}
-	if len(split)+len(p.addUp) > 0 {
+	if len(p.keepCount)+len(p.addUp) > 0 {
 		names = append(names, transformName)
 	}
-	if len(split) > 0 {
+	if len(p.keepCount) > 0 {
 		names = append(names, histogramsName)
 	}
+	return names
+}
 
+func (p plan) header(date string) string {
 	version := minVersion
 	if len(p.addUp) > 0 {
 		version = minVersionLabels
 	}
+	return fmt.Sprintf("# Made by seriesprune from its report of %s. Needs OpenTelemetry Collector %s or newer.\n", oneLine(date), version)
+}
+
+func (p plan) config(date string) string {
 	w := &writer{}
-	w.line(0, "# Made by seriesprune from its report of %s. Needs OpenTelemetry Collector %s or newer.", oneLine(date), version)
+	w.WriteString(p.header(date))
 	w.line(0, "#")
 	w.line(0, "# Add these processors to the collector that scrapes the metrics, not to one behind it, and use them in")
 	w.line(0, "# its metrics pipeline in this order, before batch:")
 	w.line(0, "#")
-	w.line(0, "#   processors: [memory_limiter, %s, batch]", strings.Join(names, ", "))
+	w.line(0, "#   processors: [memory_limiter, %s, batch]", strings.Join(p.names(), ", "))
 	w.line(0, "#")
 	w.line(0, "# To undo it, remove them from the pipeline again.")
 	w.line(0, "processors:")
+	w.WriteString(p.processors(1))
+	return w.String()
+}
+
+// processors returns the settings of the processors.
+func (p plan) processors(indent int) string {
+	split := set{} // histograms that are replaced by their count or sum
+	for name := range p.keepCount {
+		split[name] = true
+	}
+	w := &writer{base: indent}
 	p.filter(w, split)
 	if len(split)+len(p.addUp) > 0 {
 		p.transform(w)
 	}
 	if len(split) > 0 {
-		w.line(1, "%s:", histogramsName)
-		w.line(2, "error_mode: ignore")
-		w.line(2, "metric_conditions:")
-		w.line(3, "# Their counts and sums are metrics of their own now.")
-		w.expression(3, "", split)
+		w.line(0, "%s:", histogramsName)
+		w.line(1, "error_mode: ignore")
+		w.line(1, "metric_conditions:")
+		w.line(2, "# Their counts and sums are metrics of their own now.")
+		w.expression(2, "", split)
 	}
 	return w.String()
 }
 
 func (p plan) filter(w *writer, split set) {
-	w.line(1, "%s:", filterName)
-	w.line(2, "error_mode: ignore")
-	w.line(2, "metric_conditions:")
+	w.line(0, "%s:", filterName)
+	w.line(1, "error_mode: ignore")
+	w.line(1, "metric_conditions:")
 	if len(p.drop) > 0 {
-		w.line(3, "# Nothing uses these metrics.")
-		w.expression(3, "", p.drop)
+		w.line(2, "# Nothing uses these metrics.")
+		w.expression(2, "", p.drop)
 	}
 	changed := set{}
 	maps.Copy(changed, split)
@@ -156,27 +173,27 @@ func (p plan) filter(w *writer, split set) {
 		changed[name] = true
 	}
 	if len(changed) > 0 {
-		w.line(3, "# When a series ends, the collector sends a mark instead of a value. The next processor would")
-		w.line(3, "# take it for a 0, or lose the whole sum because of it.")
-		w.expression(3, "datapoint.flags == FLAG_NO_RECORDED_VALUE and ", changed)
+		w.line(2, "# When a series ends, the collector sends a mark instead of a value. The next processor would")
+		w.line(2, "# take it for a 0, or lose the whole sum because of it.")
+		w.expression(2, "datapoint.flags == FLAG_NO_RECORDED_VALUE and ", changed)
 	}
 }
 
 func (p plan) transform(w *writer) {
-	w.line(1, "%s:", transformName)
-	w.line(2, "error_mode: ignore")
-	w.line(2, "metric_statements:")
+	w.line(0, "%s:", transformName)
+	w.line(1, "error_mode: ignore")
+	w.line(1, "metric_statements:")
 	if len(p.keepCount) > 0 {
-		w.line(3, "# Only the count or the sum of these histograms is in use, not the buckets.")
-		w.line(3, "- conditions:")
+		w.line(2, "# Only the count or the sum of these histograms is in use, not the buckets.")
+		w.line(2, "- conditions:")
 		for _, kind := range []string{"HISTOGRAM", "EXPONENTIAL_HISTOGRAM", "SUMMARY"} {
-			w.line(5, "- metric.type == METRIC_DATA_TYPE_%s", kind)
+			w.line(4, "- metric.type == METRIC_DATA_TYPE_%s", kind)
 		}
-		w.line(4, "statements:")
+		w.line(3, "statements:")
 		// "false" says that the result is not a counter. It is one, but then
 		// some exporters would add _total to its name.
-		w.expression(5, "extract_count_metric(false) where ", wanted(p.keepCount))
-		w.expression(5, "extract_sum_metric(false) where ", wanted(p.keepSum))
+		w.expression(4, "extract_count_metric(false) where ", wanted(p.keepCount))
+		w.expression(4, "extract_sum_metric(false) where ", wanted(p.keepSum))
 	}
 	if len(p.addUp) == 0 {
 		return
@@ -185,24 +202,24 @@ func (p plan) transform(w *writer) {
 	for name := range p.addUp {
 		names[name] = true
 	}
-	w.line(3, "# Remove labels that no query needs. Only series with the same time are added up, but some programs,")
-	w.line(3, "# such as cAdvisor, send a time of their own for each series. So all get the current time.")
-	w.line(3, "- shared_cache: true")
-	w.line(4, "conditions:")
-	w.expression(5, "", names)
-	w.line(4, "statements:")
-	w.line(5, `- set(datapoint.cache["now"], UnixNano(Now())) where datapoint.cache["now"] == nil`)
-	w.line(5, `- set(datapoint.time_unix_nano, datapoint.cache["now"])`)
+	w.line(2, "# Remove labels that no query needs. Only series with the same time are added up, but some programs,")
+	w.line(2, "# such as cAdvisor, send a time of their own for each series. So all get the current time.")
+	w.line(2, "- shared_cache: true")
+	w.line(3, "conditions:")
+	w.expression(4, "", names)
+	w.line(3, "statements:")
+	w.line(4, `- set(datapoint.cache["now"], UnixNano(Now())) where datapoint.cache["now"] == nil`)
+	w.line(4, `- set(datapoint.time_unix_nano, datapoint.cache["now"])`)
 	for _, name := range slices.Sorted(maps.Keys(p.addUp)) {
 		for _, label := range slices.Sorted(maps.Keys(p.addUp[name])) {
-			w.scalar(5, fmt.Sprintf("delete_key(datapoint.attributes, %s) where metric.name == %s", quote(label), quote(name)))
+			w.scalar(4, fmt.Sprintf("delete_key(datapoint.attributes, %s) where metric.name == %s", quote(label), quote(name)))
 		}
 	}
-	w.line(3, "# Add up the series that are the same now.")
-	w.line(3, "- conditions:")
-	w.expression(5, "", names)
-	w.line(4, "statements:")
-	w.line(5, `- aggregate_on_attributes("sum")`)
+	w.line(2, "# Add up the series that are the same now.")
+	w.line(2, "- conditions:")
+	w.expression(4, "", names)
+	w.line(3, "statements:")
+	w.line(4, `- aggregate_on_attributes("sum")`)
 }
 
 // wanted returns the names that are set to true.
@@ -214,10 +231,13 @@ func wanted(names set) set {
 
 // writer writes YAML line by line. A YAML library would work too, but it can't
 // place the comments and line breaks that make the config easy to review.
-type writer struct{ strings.Builder }
+type writer struct {
+	strings.Builder
+	base int // is added to every indent
+}
 
 func (w *writer) line(indent int, format string, args ...any) {
-	w.WriteString(strings.Repeat("  ", indent))
+	w.WriteString(strings.Repeat("  ", w.base+indent))
 	fmt.Fprintf(w, format+"\n", args...)
 }
 

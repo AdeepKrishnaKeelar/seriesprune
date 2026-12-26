@@ -102,3 +102,37 @@ func TestGenerateErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestGenerateWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "collector.yaml")
+	read := func() string {
+		text, err := os.ReadFile(path) //nolint:gosec // our own temporary file
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	if err := os.WriteFile(path, []byte("service:\n  pipelines:\n    metrics:\n      receivers: [prometheus]\n      processors: [batch]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report := writeReport(t, exampleReport)
+	out, err := runCLI("generate", report, "--for", "otel-collector", "--write", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Changed " + path, "service.pipelines.metrics", "report is from 2026-01-02"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output is missing %q:\n%s", want, out)
+		}
+	}
+	first := read()
+	if !strings.Contains(first, "processors: [filter/seriesprune, transform/seriesprune, batch]") {
+		t.Errorf("the pipeline is not changed:\n%s", first)
+	}
+	if out, err = runCLI("generate", report, "--for", "otel-collector", "--write", path); err != nil || !strings.Contains(out, "is up to date") || read() != first {
+		t.Errorf("second run: %v\n%s", err, out)
+	}
+	if _, err = runCLI("generate", report, "--for", "servicemonitor", "--mimir-url", "http://x", "--write", path); err == nil {
+		t.Error("--write with servicemonitor should fail")
+	}
+}

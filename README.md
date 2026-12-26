@@ -1,12 +1,12 @@
 # seriesprune
 
-> Working name. Pre-alpha: it shows which metrics are used, recommends what to drop, and generates the config for it. Opening a pull request with that config is not built yet.
+> Working name. Pre-alpha: it shows which metrics are used, recommends what to drop, and writes the config for it into your files. Committing the change is up to you.
 
 A **read-only** analyzer for self-hosted Grafana Mimir. It works out
 which metrics and labels nobody uses (from Grafana dashboards, ruler rules,
 query logs and cardinality) and generates config that removes them safely:
-OTel Collector processors and Prometheus Operator `metricRelabelings`,
-delivered as a Git pull request.
+OTel Collector processors and Prometheus Operator `metricRelabelings`, ready for
+review in Git.
 
 It never writes to Grafana, Mimir or Loki.
 
@@ -109,8 +109,8 @@ can't be dropped at scrape time.
 
 ## Generate config
 
-`generate` turns the report into config. It only prints it; adding it to your
-setup is up to you.
+`generate` turns the report into config. It prints it, or changes a file that you
+have.
 
 ```sh
 ./bin/seriesprune recommend ... --format json > report.json   # options as above
@@ -131,6 +131,35 @@ Removing labels needs version 0.160 or newer, the rest 0.146 (see
   there are all series of a target together, so that they can be added up.
 - The comment at the top of the file says how to add them to the pipeline.
 
+Or let `--write` put them into your own file. That is the file in your Git
+repository, never anything in the cluster:
+
+```sh
+./bin/seriesprune generate report.json --for otel-collector --write collector.yaml
+git diff
+```
+
+| Your setup | The file to give |
+| --- | --- |
+| Plain collector config | the config file |
+| OpenTelemetry Operator, also with Kustomize | the file with `kind: OpenTelemetryCollector` (the base, or a patch that has the whole pipeline) |
+| Official Helm chart | your values file. It must have the metrics pipeline with its `processors` list, because a list in the values replaces the chart's own |
+| ConfigMap | the file with the ConfigMap; the config is the text after `\|` |
+
+- It adds the processors, and their names to every metrics pipeline with a
+  `prometheus` receiver. The rest of the file stays exactly as it is, with
+  comments and formatting. If that isn't possible, it changes nothing and says why.
+- Run it again with every new report. What it removed before stays removed. To
+  get a metric or label back, delete its lines from the processors.
+- It doesn't commit. To make a pull request of it, for example on GitHub:
+
+  ```sh
+  git switch -c drop-unused-metrics
+  git commit -am "Drop metrics that nothing uses"
+  git push -u origin drop-unused-metrics
+  gh pr create --fill
+  ```
+
 **Prometheus Operator**: `metricRelabelings` for ServiceMonitors and
 PodMonitors, one part per job. This also works for ServiceMonitors that the
 OpenTelemetry Target Allocator reads.
@@ -145,6 +174,9 @@ OpenTelemetry Target Allocator reads.
 
 Good to know:
 
+- Once the config is applied, new reports no longer list what it removed. If you
+  copy the config by hand, add new entries to the old ones instead of replacing
+  them. `--write` does that for you.
 - Histograms are dropped as a whole, or lose their buckets if only the count or
   the sum is in use. An unused count or sum stays if the rest is in use.
 - Metrics whose labels are removed get the time at which they were scraped,
