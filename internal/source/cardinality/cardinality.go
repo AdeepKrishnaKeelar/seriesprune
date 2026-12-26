@@ -1,4 +1,5 @@
-// Package cardinality reads how many series each metric has from Mimir.
+// Package cardinality reads how many series each metric has, from Mimir or
+// Prometheus.
 package cardinality
 
 import (
@@ -28,13 +29,13 @@ const (
 	concurrency = 4
 )
 
-// Client reads from one Mimir tenant.
+// Client reads from one Prometheus, or one Mimir tenant.
 type Client struct {
 	api *httpapi.Client
 }
 
-// New returns a client for Mimir's Prometheus API, for example
-// http://mimir:8080/prometheus. tenant may be empty if Mimir has no tenants.
+// New returns a client for a Prometheus, or for Mimir's Prometheus API, for
+// example http://mimir:8080/prometheus. tenant is for Mimir, and may be empty.
 func New(baseURL, token, tenant string) (*Client, error) {
 	api, err := httpapi.New(baseURL, httpapi.Header(token, tenant))
 	if err != nil {
@@ -43,10 +44,22 @@ func New(baseURL, token, tenant string) (*Client, error) {
 	return &Client{api: api}, nil
 }
 
-// SeriesCounts returns the number of active series of every metric. Active
-// means that Mimir received a sample recently, by default in the last 20
-// minutes. Metrics without active series are left out.
-func (c *Client) SeriesCounts(ctx context.Context) (map[string]int, error) {
+// FromMimir returns the number of active series of every metric. Active means
+// that Mimir received a sample recently, by default in the last 20 minutes.
+// Metrics without active series are left out.
+func (c *Client) FromMimir(ctx context.Context) (map[string]int, error) {
+	return c.seriesCounts(ctx, c.askMimir)
+}
+
+// FromPrometheus is like FromMimir. Prometheus has no API for this, so it runs
+// queries. For them, a series is active for up to 5 minutes after a sample.
+func (c *Client) FromPrometheus(ctx context.Context) (map[string]int, error) {
+	return c.seriesCounts(ctx, c.askPrometheus)
+}
+
+// seriesCounts splits the metrics over several calls of ask, which returns the
+// number of series of the metrics that a selector fits.
+func (c *Client) seriesCounts(ctx context.Context, ask func(context.Context, string) (map[string]int, error)) (map[string]int, error) {
 	names, err := c.metricNames(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("listing metrics: %w", err)
@@ -58,7 +71,7 @@ func (c *Client) SeriesCounts(ctx context.Context) (map[string]int, error) {
 	group.SetLimit(concurrency)
 	for _, selector := range selectors(names) {
 		group.Go(func() error {
-			part, err := c.count(ctx, selector)
+			part, err := ask(ctx, selector)
 			if err != nil {
 				return fmt.Errorf("counting series: %w", err)
 			}
@@ -113,7 +126,7 @@ func selectors(names []string) []string {
 	return result
 }
 
-func (c *Client) count(ctx context.Context, selector string) (map[string]int, error) {
+func (c *Client) askMimir(ctx context.Context, selector string) (map[string]int, error) {
 	var response struct {
 		Labels []struct {
 			Total   int `json:"label_values_count"`
@@ -145,6 +158,35 @@ func (c *Client) count(ctx context.Context, selector string) (map[string]int, er
 		for _, metric := range label.Metrics {
 			counts[metric.Name] = metric.Series
 		}
+	}
+	return counts, nil
+}
+
+func (c *Client) askPrometheus(ctx context.Context, selector string) (map[string]int, error) {
+	var response struct {
+		Data struct {
+			Result []struct {
+				Metric struct {
+					Name string `json:"__name__"`
+				} `json:"metric"`
+				Value [2]any `json:"value"` // time, and the number as text
+			} `json:"result"`
+		} `json:"data"`
+	}
+	err := c.api.GetJSON(ctx, "api/v1/query", url.Values{
+		"query": {"count by (__name__) (" + selector + ")" + httpapi.QueryMark},
+	}, &response)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int{}
+	for _, metric := range response.Data.Result {
+		text, _ := metric.Value[1].(string)
+		n, err := strconv.Atoi(text)
+		if err != nil {
+			return nil, errors.New("the answer to a query has something else than counts")
+		}
+		counts[metric.Metric.Name] = n
 	}
 	return counts, nil
 }

@@ -1,5 +1,5 @@
-// Package recommend works out what can be removed from Mimir, and what that
-// saves: metrics that nothing uses, and labels that no query needs.
+// Package recommend works out what can be removed from Mimir or Prometheus,
+// and what that saves: metrics that nothing uses, and labels that no query needs.
 //
 // It only recommends what can't change the result of any query that was found.
 // Whatever it is not sure about, it lists separately, with the reason.
@@ -20,11 +20,12 @@ import (
 
 // Input is what is known about the metrics.
 type Input struct {
+	Server  string            // "Mimir" or "Prometheus"
 	Metrics []usage.Metric    // the use of every metric
-	Series  map[string]int    // active series of every metric in Mimir
+	Series  map[string]int    // active series of every metric
 	Types   map[string]string // "counter", "gauge", ...; may be incomplete
 
-	// Recorded are the metrics that recording rules in Mimir make.
+	// Recorded are the metrics that recording rules make.
 	Recorded map[string]bool
 	// KeepLabels are labels that must stay on every metric.
 	KeepLabels map[string]bool
@@ -37,6 +38,7 @@ type Input struct {
 // programs may depend on them.
 type Report struct {
 	Time     string   `json:"time"`
+	Server   string   `json:"server"` // where the metrics are: "Mimir" or "Prometheus"
 	Checked  Checked  `json:"checked"`
 	Warnings []string `json:"warnings"`
 
@@ -58,7 +60,7 @@ type Report struct {
 	ReviewLabels []LabelDrop `json:"review_labels"` // like DropLabels, but adding up may be wrong
 	Aggregate    []LabelDrop `json:"aggregate"`     // needs adding up across targets
 	Kept         []Metric    `json:"kept"`          // unused, but can't be dropped where metrics are scraped
-	Unchecked    []Metric    `json:"unchecked"`     // Mimir couldn't answer questions about the labels
+	Unchecked    []Metric    `json:"unchecked"`     // the server couldn't answer questions about the labels
 }
 
 // Checked says where use was looked for.
@@ -113,15 +115,15 @@ type LabelDrop struct {
 // Saved returns the number of series that go away.
 func (d LabelDrop) Saved() int { return d.Before - d.After }
 
-// Build works out the recommendations. It asks mimir about the labels of the
+// Build works out the recommendations. It asks server about the labels of the
 // metrics that are in use.
-func Build(ctx context.Context, in Input, mimir Mimir) (Report, error) {
-	r := Report{BlockedBy: in.AnyMetric}
+func Build(ctx context.Context, in Input, server Server) (Report, error) {
+	r := Report{Server: in.Server, BlockedBy: in.AnyMetric}
 	for _, n := range in.Series {
 		r.Total.Metrics++
 		r.Total.Series += n
 	}
-	metrics := map[string]usage.Metric{} // those that Mimir has
+	metrics := map[string]usage.Metric{} // those that the server has
 	for _, m := range in.Metrics {
 		if n, ok := in.Series[m.Name]; ok {
 			metrics[m.Name] = m
@@ -141,7 +143,7 @@ func Build(ctx context.Context, in Input, mimir Mimir) (Report, error) {
 	for _, f := range families {
 		r.addUnusedMetrics(in, f)
 	}
-	if err := r.addLabels(ctx, in, families, mimir); err != nil {
+	if err := r.addLabels(ctx, in, families, server); err != nil {
 		return Report{}, err
 	}
 	r.finish()
@@ -150,10 +152,10 @@ func Build(ctx context.Context, in Input, mimir Mimir) (Report, error) {
 
 // notScraped returns why a metric can't be dropped where metrics are scraped,
 // or "" if it can. Such metrics are made at a later point.
-func notScraped(name string) string {
+func notScraped(name, server string) string {
 	switch name {
 	case "ALERTS", "ALERTS_FOR_STATE":
-		return "made by Mimir for alerting rules"
+		return "made by " + server + " for alerting rules"
 	case "target_info":
 		return "made by the OpenTelemetry Collector when it sends metrics"
 	case "up", "scrape_duration_seconds", "scrape_samples_scraped", "scrape_samples_post_metric_relabeling",
@@ -165,7 +167,7 @@ func notScraped(name string) string {
 }
 
 // addUnusedRules lists recorded metrics that nothing uses. Dropping them is not
-// possible, they are made in Mimir. The rule that makes them should go.
+// possible, they are made after scraping. The rule that makes them should go.
 func (r *Report) addUnusedRules(in Input, metrics map[string]usage.Metric) {
 	useless := map[string]bool{} // recorded metrics whose rules can go
 	for name, m := range metrics {
@@ -210,12 +212,12 @@ type family struct {
 func groupFamilies(in Input, metrics map[string]usage.Metric) []family {
 	scraped := func(name string) bool {
 		_, ok := metrics[name]
-		return ok && !in.Recorded[name] && notScraped(name) == ""
+		return ok && !in.Recorded[name] && notScraped(name, in.Server) == ""
 	}
 	families := map[string]*family{}
 	for _, name := range slices.Sorted(maps.Keys(metrics)) {
 		if !scraped(name) {
-			if notScraped(name) != "" && !in.Recorded[name] {
+			if notScraped(name, in.Server) != "" && !in.Recorded[name] {
 				families[name] = &family{name: name, parts: []usage.Metric{metrics[name]}}
 			}
 			continue
@@ -251,8 +253,8 @@ func (r *Report) addUnusedMetrics(in Input, f family) {
 		switch {
 		case m.Used():
 			drop.StillUsed = append(drop.StillUsed, m.Name)
-		case notScraped(m.Name) != "":
-			r.Kept = append(r.Kept, Metric{Name: m.Name, Series: in.Series[m.Name], Reason: notScraped(m.Name)})
+		case notScraped(m.Name, in.Server) != "":
+			r.Kept = append(r.Kept, Metric{Name: m.Name, Series: in.Series[m.Name], Reason: notScraped(m.Name, in.Server)})
 		default:
 			drop.Metrics = append(drop.Metrics, m.Name)
 			drop.Series += in.Series[m.Name]

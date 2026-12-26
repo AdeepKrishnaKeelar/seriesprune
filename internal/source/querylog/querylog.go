@@ -1,7 +1,8 @@
 // Package querylog finds out which queries were really run. Mimir writes a
-// "query stats" line to its log for every query; this package reads those
-// lines from Loki. They show use that no dashboard or rule reveals, such as
-// queries typed by hand or sent by scripts.
+// "query stats" line to its log for every query, and Prometheus can write a
+// query log too. This package reads those lines from Loki, or from a file. They
+// show use that no dashboard or rule reveals, such as queries typed by hand or
+// sent by scripts.
 package querylog
 
 import (
@@ -60,11 +61,19 @@ func New(baseURL, token, tenant string) (*Client, error) {
 	return &Client{api: api}, nil
 }
 
-// Read reads the log from start to end. selector is the Loki selector for
+// ReadMimir reads the log from start to end. selector is the Loki selector for
 // Mimir's logs, such as {namespace="mimir"}. If mimirTenant is not empty, only
 // queries of that Mimir tenant count.
-func (c *Client) Read(ctx context.Context, selector, mimirTenant string, start, end time.Time) (Log, error) {
-	expr := logQL(selector, mimirTenant)
+func (c *Client) ReadMimir(ctx context.Context, selector, mimirTenant string, start, end time.Time) (Log, error) {
+	return c.read(ctx, mimirLogQL(selector, mimirTenant), start, end)
+}
+
+// ReadPrometheus is like ReadMimir, for the query log of a Prometheus.
+func (c *Client) ReadPrometheus(ctx context.Context, selector string, start, end time.Time) (Log, error) {
+	return c.read(ctx, prometheusLogQL(selector), start, end)
+}
+
+func (c *Client) read(ctx context.Context, expr string, start, end time.Time) (Log, error) {
 	all := collector{queries: map[string]*Query{}}
 
 	group, ctx := errgroup.WithContext(ctx)
@@ -82,11 +91,11 @@ func (c *Client) Read(ctx context.Context, selector, mimirTenant string, start, 
 	return all.log(), nil
 }
 
-// logQL returns the Loki query. Loki does the work of finding the few useful
+// mimirLogQL returns the Loki query. Loki does the work of finding the few useful
 // fields, so that much less data is sent. Each resulting line is
 //
 //	<status> <path> <the query, or else the whole original line>
-func logQL(selector, mimirTenant string) string {
+func mimirLogQL(selector, mimirTenant string) string {
 	expr := selector + ` |= "query stats" | logfmt user, user_agent, path, status, param_query`
 	// Queries that seriesprune ran itself, to count series, are not use.
 	expr += " | user_agent!~" + strconv.Quote(httpapi.UserAgent+".*")
@@ -99,6 +108,16 @@ func logQL(selector, mimirTenant string) string {
 	// Without labels, all lines arrive as one stream, in order of time. Loki
 	// has no "drop all labels"; keeping one that doesn't exist does the same.
 	return expr + " | keep none"
+}
+
+// prometheusLogQL returns the Loki query for the log of a Prometheus. The
+// resulting lines are the same as those of mimirLogQL.
+//
+// Only queries that came over HTTP have an httpRequest. The others are from
+// rules, which are known already.
+func prometheusLogQL(selector string) string {
+	return selector + ` |= "\"httpRequest\"" | json query="params.query", path="httpRequest.path", failure="error"` +
+		` | line_format "{{if .failure}}failed{{else}}success{{end}} {{.path}} {{if .query}}{{.query}}{{else}}{{__line__}}{{end}}" | keep none`
 }
 
 // readWindow reads all lines from start up to, but not including, end.
@@ -182,6 +201,9 @@ func (c *collector) add(lines []line) {
 	for _, l := range lines {
 		if c.oldest.IsZero() || l.time.Before(c.oldest) {
 			c.oldest = l.time
+		}
+		if strings.HasSuffix(l.text, httpapi.QueryMark) {
+			continue // ran by seriesprune itself, which is not use
 		}
 		status, rest, _ := strings.Cut(l.text, " ")
 		path, text, _ := strings.Cut(rest, " ")

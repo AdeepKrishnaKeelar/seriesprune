@@ -21,6 +21,10 @@ const requestTimeout = 30 * time.Second
 // query log, where package querylog uses it to leave out our own queries.
 const UserAgent = "seriesprune"
 
+// QueryMark is a PromQL comment at the end of all our queries. Prometheus
+// doesn't write the UserAgent to its query log, but it keeps comments.
+const QueryMark = " # " + UserAgent
+
 // Client reads from one HTTP API.
 type Client struct {
 	base   *url.URL

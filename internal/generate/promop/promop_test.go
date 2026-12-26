@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/model/relabel"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/djordjelakicevic/seriesprune/internal/recommend"
@@ -80,6 +83,34 @@ func TestWrite(t *testing.T) {
 			if regex.MatchString(other) {
 				t.Errorf("%s also fits %q", regex, other)
 			}
+		}
+	}
+}
+
+// The config must do in a real Prometheus what it should: this test uses
+// Prometheus' own code to read and apply it.
+func TestWriteConfigFile(t *testing.T) {
+	var got strings.Builder
+	if err := WriteConfigFile(&got, "2026-01-02", map[string][]string{"api": {"a_total", "b.c"}}); err != nil {
+		t.Fatal(err)
+	}
+	var part struct {
+		Configs []*relabel.Config `yaml:"metric_relabel_configs"`
+	}
+	decoder := yaml.NewDecoder(strings.NewReader(got.String()))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&part); err != nil {
+		t.Fatalf("%v:\n%s", err, got.String())
+	}
+	for _, config := range part.Configs {
+		if err := config.Validate(model.UTF8Validation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range map[string]bool{"a_total": false, "b.c": false, "bXc": true, "a_total_x": true, "up": true} {
+		builder := labels.NewBuilder(labels.FromStrings("__name__", name, "job", "api"))
+		if kept := relabel.ProcessBuilder(builder, part.Configs...); kept != want {
+			t.Errorf("%s: kept %v, want %v", name, kept, want)
 		}
 	}
 }

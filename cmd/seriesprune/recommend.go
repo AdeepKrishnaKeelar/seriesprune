@@ -29,20 +29,22 @@ func recommendCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "recommend",
 		Short: "Recommend metrics and labels to drop",
-		Long: `recommend writes a report of what can be removed from Mimir, why, and how many
-active series that saves: metrics that nothing uses, labels that no query needs,
+		Long: `recommend writes a report of what can be removed from Mimir or Prometheus, why, and
+how many active series that saves: metrics that nothing uses, labels that no query needs,
 and recording rules whose result nothing uses. It changes nothing.
 
-It needs Grafana and Mimir. Give it Mimir's query log in Loki too, otherwise it
+It needs Grafana, and Mimir or Prometheus. Give it the query log too, otherwise it
 can't know about queries that people type by hand.
 
-To find out what a label costs, it runs count queries in Mimir, at most four at a
-time. They are recognized in Mimir's query log and don't count as use.
+To find out what a label costs, it runs count queries, at most four at a time. They
+are recognized in the query log and don't count as use.
 
 ` + accessHelp,
 		Example: `  seriesprune recommend --grafana-url https://grafana.example.com \
     --mimir-url https://mimir.example.com/prometheus --tenant demo \
-    --loki-url https://loki.example.com --loki-selector '{namespace="mimir"}' > report.md`,
+    --loki-url https://loki.example.com --loki-selector '{namespace="mimir"}' > report.md
+  seriesprune recommend --grafana-url https://grafana.example.com \
+    --prometheus-url https://prometheus.example.com --query-log query.log > report.md`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := runRecommend(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), opts); err != nil {
@@ -61,8 +63,8 @@ time. They are recognized in Mimir's query log and don't count as use.
 
 // runRecommend writes the report to out. Progress and warnings go to log.
 func runRecommend(ctx context.Context, out, log io.Writer, opts recommendOptions) error {
-	if opts.grafanaURL == "" || opts.mimirURL == "" {
-		return errors.New("--grafana-url and --mimir-url are needed: without them, metrics that are in use look unused")
+	if opts.grafanaURL == "" || opts.url() == "" {
+		return errors.New("--grafana-url, and --mimir-url or --prometheus-url, are needed: without them, metrics that are in use look unused")
 	}
 	if opts.format != "markdown" && opts.format != "json" {
 		return errors.New("--format must be markdown or json")
@@ -76,20 +78,21 @@ func runRecommend(ctx context.Context, out, log io.Writer, opts recommendOptions
 		return err
 	}
 	a.warnMissing(opts.sourceOptions)
-	types, err := a.mimir.Types(ctx)
+	types, err := a.server.Types(ctx)
 	if err != nil {
-		return fmt.Errorf("reading Mimir: %w", err)
+		return fmt.Errorf("reading %s: %w", opts.name(), err)
 	}
 
 	fmt.Fprintln(log, "Checking which labels can go. This can take a few minutes.")
 	report, err := recommend.Build(ctx, recommend.Input{
+		Server:     opts.name(),
 		Metrics:    a.model.Metrics(slices.Collect(maps.Keys(a.series))),
 		Series:     a.series,
 		Types:      types,
 		Recorded:   a.recorded,
 		KeepLabels: a.keepLabels,
 		AnyMetric:  a.blockers(opts.ignoreUnnamed),
-	}, a.mimir)
+	}, a.server)
 	if err != nil {
 		return err
 	}

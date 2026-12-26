@@ -88,3 +88,37 @@ func TestValue(t *testing.T) {
 		}
 	}
 }
+
+func TestIsMimir(t *testing.T) {
+	for answer, want := range map[string]bool{
+		`{"data":{"application":"Grafana Mimir","version":"3.2.6"}}`: true,
+		`{"data":{"version":"3.17.0","goVersion":"go1.27.4"}}`:       false,
+	} {
+		client, _ := fakeMimir(t, "api/v1/status/buildinfo", answer)
+		if got, err := client.IsMimir(t.Context()); err != nil || got != want {
+			t.Errorf("IsMimir() = %v, %v for %s", got, err, answer)
+		}
+	}
+}
+
+func TestSendsCopies(t *testing.T) {
+	tests := []struct {
+		config        string
+		want, wantErr bool
+	}{
+		{`global:\n  scrape_interval: 30s\n`, false, false},
+		{`remote_write:\n- url: http://example.com/push\n  name: x\n`, true, false},
+		{`remote_write: []\n`, false, false},
+		{`remote_write: "secret-in-a-broken-config`, false, true},
+	}
+	for _, tt := range tests {
+		client, _ := fakeMimir(t, "api/v1/status/config", `{"data":{"yaml":"`+strings.ReplaceAll(tt.config, `"`, `\"`)+`"}}`)
+		got, err := client.SendsCopies(t.Context())
+		if got != tt.want || (err != nil) != tt.wantErr {
+			t.Errorf("SendsCopies() = %v, %v for %s", got, err, tt.config)
+		}
+		if err != nil && strings.Contains(err.Error(), "secret") {
+			t.Errorf("the error quotes the config: %v", err)
+		}
+	}
+}

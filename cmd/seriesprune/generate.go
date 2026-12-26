@@ -23,16 +23,17 @@ import (
 const (
 	forCollector      = "otel-collector"
 	forServiceMonitor = "servicemonitor"
+	forPrometheus     = "prometheus"
 )
 
 // maxReportAge is how old a report can be before generate warns about it.
 const maxReportAge = 7 * 24 * time.Hour
 
 type generateOptions struct {
-	target   string
-	write    string
-	mimirURL string
-	tenant   string
+	serverOptions
+
+	target string
+	write  string
 }
 
 func generateCommand() *cobra.Command {
@@ -47,7 +48,10 @@ It prints the config, or changes a file that you have with --write.
                          metrics. They drop metrics and remove labels.
   --for servicemonitor   metricRelabelings for ServiceMonitors and PodMonitors, by
                          job. They only drop metrics, because removing labels needs
-                         adding up. Mimir is asked which job has which metric.
+                         adding up. Mimir or Prometheus is asked which job has
+                         which metric.
+  --for prometheus       The same as metric_relabel_configs, for a Prometheus with a
+                         config file of its own.
 
 With --write, the processors go into the collector config in that file, and into its
 metrics pipelines that scrape. Nothing else in the file changes, and what an earlier
@@ -55,15 +59,18 @@ run removes stays removed. The config can be the whole file, the config section 
 OpenTelemetryCollector or of Helm values, or text in a ConfigMap. Committing the change
 is up to you.
 
-Use one of the two, not both. If you don't want one of the recommendations, delete
+Use one of them, not several. If you don't want one of the recommendations, delete
 its whole entry in drop_metrics or drop_labels from the report first.
 
 Tokens are read from the environment, never from flags:
-  MIMIR_TOKEN or MIMIR_TOKEN_FILE       optional bearer token`,
+  MIMIR_TOKEN or MIMIR_TOKEN_FILE       optional bearer token
+  PROMETHEUS_TOKEN or PROMETHEUS_TOKEN_FILE   the same`,
 		Example: `  seriesprune generate report.json --for otel-collector > seriesprune.yaml
   seriesprune generate report.json --for otel-collector --write collector.yaml
   seriesprune generate report.json --for servicemonitor \
-    --mimir-url https://mimir.example.com/prometheus --tenant demo > relabelings.yaml`,
+    --mimir-url https://mimir.example.com/prometheus --tenant demo > relabelings.yaml
+  seriesprune generate report.json --for prometheus \
+    --prometheus-url https://prometheus.example.com > relabelings.yaml`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := runGenerate(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], opts); err != nil {
@@ -73,20 +80,19 @@ Tokens are read from the environment, never from flags:
 		},
 	}
 	flags := cmd.Flags()
-	flags.StringVar(&opts.target, "for", "", forCollector+" or "+forServiceMonitor)
+	flags.StringVar(&opts.target, "for", "", forCollector+", "+forServiceMonitor+" or "+forPrometheus)
 	flags.StringVar(&opts.write, "write", "", "file with collector config to change, for --for "+forCollector)
-	flags.StringVar(&opts.mimirURL, "mimir-url", "", "Mimir to ask for jobs, for --for "+forServiceMonitor)
-	flags.StringVar(&opts.tenant, "tenant", "", "Mimir tenant (X-Scope-OrgID)")
+	opts.addFlags(cmd)
 	return cmd
 }
 
 // runGenerate writes the config to out, and remarks to log.
 func runGenerate(ctx context.Context, out, log io.Writer, path string, opts generateOptions) error {
-	if opts.target != forCollector && opts.target != forServiceMonitor {
-		return fmt.Errorf("--for must be %s or %s", forCollector, forServiceMonitor)
+	if opts.target != forCollector && opts.target != forServiceMonitor && opts.target != forPrometheus {
+		return fmt.Errorf("--for must be %s, %s or %s", forCollector, forServiceMonitor, forPrometheus)
 	}
-	if opts.target == forServiceMonitor && opts.mimirURL == "" {
-		return errors.New("--mimir-url is needed, to find out which job has which metric")
+	if opts.target != forCollector && opts.url() == "" {
+		return errors.New("--mimir-url or --prometheus-url is needed, to find out which job has which metric")
 	}
 	if opts.target != forCollector && opts.write != "" {
 		return fmt.Errorf("--write only works with --for %s", forCollector)
@@ -110,7 +116,7 @@ func runGenerate(ctx context.Context, out, log io.Writer, path string, opts gene
 	if opts.target == forCollector {
 		return generateCollector(out, log, report)
 	}
-	return generateServiceMonitor(ctx, out, log, report, opts)
+	return generateRelabelings(ctx, out, log, report, opts)
 }
 
 func readReport(path string) (recommend.Report, error) {
@@ -182,7 +188,8 @@ func writeCollector(log io.Writer, report recommend.Report, path string) error {
 	return nil
 }
 
-func generateServiceMonitor(ctx context.Context, out, log io.Writer, report recommend.Report, opts generateOptions) error {
+// generateRelabelings writes config that drops metrics, by job.
+func generateRelabelings(ctx context.Context, out, log io.Writer, report recommend.Report, opts generateOptions) error {
 	drop, skipped := promop.Metrics(report)
 	if len(skipped) > 0 {
 		fmt.Fprintf(log, "Note: %d unused metrics stay. They are the counts and sums of histograms that are partly in use.\n", len(skipped))
@@ -190,17 +197,13 @@ func generateServiceMonitor(ctx context.Context, out, log io.Writer, report reco
 	if n := len(report.DropLabels); n > 0 {
 		fmt.Fprintf(log, "Note: labels of %d metrics are not removed. Only the OpenTelemetry Collector can do that.\n", n)
 	}
-	token, err := secret("MIMIR_TOKEN")
+	client, err := opts.connect(ctx)
 	if err != nil {
 		return err
 	}
-	client, err := promapi.New(opts.mimirURL, token, opts.tenant)
-	if err != nil {
-		return fmt.Errorf("--mimir-url: %w", err)
-	}
 	jobs, err := client.LabelValues(ctx, "job")
 	if err != nil {
-		return fmt.Errorf("reading Mimir: %w", err)
+		return fmt.Errorf("reading %s: %w", opts.name(), err)
 	}
 
 	metrics := map[string][]string{}
@@ -208,7 +211,7 @@ func generateServiceMonitor(ctx context.Context, out, log io.Writer, report reco
 	for _, job := range jobs {
 		names, err := client.MetricNames(ctx, promapi.LabelSelector("job", job))
 		if err != nil {
-			return fmt.Errorf("reading Mimir: %w", err)
+			return fmt.Errorf("reading %s: %w", opts.name(), err)
 		}
 		for _, name := range names {
 			if _, found := slices.BinarySearch(drop, name); found {
@@ -221,7 +224,10 @@ func generateServiceMonitor(ctx context.Context, out, log io.Writer, report reco
 		fmt.Fprintf(log, "Note: %d metrics are left out, because no job had them in the last hour. The first is %s.\n", len(missing), missing[0])
 	}
 	if len(metrics) == 0 {
-		return errors.New("the report recommends no metric that a ServiceMonitor could drop")
+		return errors.New("the report recommends no metric that relabeling could drop")
+	}
+	if opts.target == forPrometheus {
+		return promop.WriteConfigFile(out, report.Time, metrics)
 	}
 	return promop.Write(out, report.Time, metrics)
 }
