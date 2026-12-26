@@ -89,6 +89,9 @@ hand. They are listed as "other queries".
   `global` part of its config (`queryLogFile` in the Prometheus Operator). Then
   either give the file with `--query-log`, or let it write to `/dev/stdout`,
   collect that in Loki and use the `--loki-...` options.
+- Prometheus logs the queries of rules too, so the log grows fast, and
+  Prometheus never shortens it. In Kubernetes, `kubectl logs` only shows the
+  newest part, often less than an hour. Use Loki there.
 - If several Prometheus replicas answer queries, read the logs of all of them:
   `--query-log` can be repeated.
 
@@ -125,6 +128,7 @@ gauges, labels that need adding up across targets such as pods, and metrics that
 can't be dropped at scrape time.
 
 - `--format json` writes the same for programs.
+- `--price` adds what that saves in money, see below.
 - If a dashboard, rule or alert can read any metric, for example through a
   variable, nothing is recommended until you have looked at it and passed its
   title to `--ignore-unnamed`.
@@ -132,6 +136,33 @@ can't be dropped at scrape time.
   don't count as use.
 - It reads what is there now. A metric for a yearly report, or a query that ran
   before the query log starts, is not known.
+
+### Savings in money
+
+Give what you pay for 1,000 active series per month, and the report shows what
+the recommendations save:
+
+```sh
+./bin/seriesprune recommend ... --price 13 --currency USD > report.md
+```
+
+Some public list prices for 1,000 series and month, seen on 2026-12-26. They
+depend on how often you scrape, because the services charge for samples:
+
+| Service | every 60 s | every 30 s | every 15 s | Price list |
+| --- | --- | --- | --- | --- |
+| Grafana Cloud Metrics (Pro) | $6.50 | $13.00 | $26.00 | [$6.50 per 1,000 series](https://grafana.com/pricing/) with [one sample per minute](https://grafana.com/docs/grafana-cloud/platform/cost-management-and-billing/analyze-costs/reduce-costs/metrics-costs/adjust-data-points-per-minute/) |
+| Amazon Managed Service for Prometheus | $3.89 | $7.78 | $15.55 | [$0.90 per 10 million samples](https://aws.amazon.com/prometheus/pricing/) |
+| Google Cloud Managed Service for Prometheus | $2.59 | $5.18 | $10.37 | [$0.06 per million samples](https://cloud.google.com/products/observability/pricing) |
+
+- These are the prices of the first tier, for sending samples only, with 30 days
+  per month. Free amounts, discounts, storage and queries are not included. Your
+  own bill is always better: divide it by the number of active series, times
+  1,000.
+- **If you run Mimir or Prometheus yourself**, nobody charges per series. You can
+  use the same sum: what the machines and disks for it cost per month, divided
+  by the active series, times 1,000. But fewer series only save money once you
+  run smaller or fewer machines.
 
 ## Generate config
 

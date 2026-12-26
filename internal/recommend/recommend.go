@@ -49,6 +49,9 @@ type Report struct {
 	Total  Size `json:"total"`
 	Unused Size `json:"unused"` // everything that nothing uses, removable or not
 
+	// Price is nil if the user gave none, see SetPrice.
+	Price *Price `json:"price,omitempty"`
+
 	DropMetrics []MetricDrop `json:"drop_metrics"`
 	DropLabels  []LabelDrop  `json:"drop_labels"`
 	RemoveRules []Metric     `json:"remove_rules"`
