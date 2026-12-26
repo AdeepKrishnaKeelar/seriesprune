@@ -38,3 +38,14 @@ time=2026-01-02T00:00:00.000Z level=INFO source=main.go:1 msg="Server is ready t
 		t.Errorf("ReadFiles() =\n%+v\nwant\n%+v", got, want)
 	}
 }
+
+// A log that was rotated can have only our own queries and those of rules left.
+// That must look like an empty log, not like one that shows no use.
+func TestReadFilesOnlyOwn(t *testing.T) {
+	const log = `{"time":"2026-01-02T03:00:00Z","params":{"query":"from_a_rule"},"ruleGroup":{"file":"/r.yaml","name":"g"}}
+{"time":"2026-01-02T04:00:00Z","params":{"query":"count(ours) # seriesprune"},"httpRequest":{"path":"/api/v1/query"}}`
+	got, err := ReadFiles([]io.Reader{strings.NewReader(log)}, start)
+	if err != nil || !reflect.DeepEqual(got, Log{}) {
+		t.Errorf("ReadFiles() = %+v, %v, want an empty log", got, err)
+	}
+}

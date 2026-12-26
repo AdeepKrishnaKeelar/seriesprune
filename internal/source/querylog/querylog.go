@@ -41,7 +41,7 @@ type Query struct {
 // Log is what the query log contains.
 type Log struct {
 	Queries    []Query   // sorted by Expr
-	Oldest     time.Time // time of the first line; zero if there are no lines
+	Oldest     time.Time // time of the first line; zero if there are none, except our own
 	Lookups    int       // requests for names and label values, not for data
 	Unreadable int       // lines about queries in which no query was found
 }
@@ -199,11 +199,13 @@ func (c *collector) add(lines []line) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, l := range lines {
+		if strings.HasSuffix(l.text, httpapi.QueryMark) {
+			// Run by seriesprune itself, which is not use. It must not count as
+			// a line at all: a log with nothing else is as good as empty.
+			continue
+		}
 		if c.oldest.IsZero() || l.time.Before(c.oldest) {
 			c.oldest = l.time
-		}
-		if strings.HasSuffix(l.text, httpapi.QueryMark) {
-			continue // ran by seriesprune itself, which is not use
 		}
 		status, rest, _ := strings.Cut(l.text, " ")
 		path, text, _ := strings.Cut(rest, " ")

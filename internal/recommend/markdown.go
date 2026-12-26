@@ -88,20 +88,33 @@ func (w *markdown) blocked(r *Report) {
 }
 
 func (w *markdown) summary(r *Report) {
-	metrics, metricSeries, labelSeries := 0, 0, 0
+	count := 0
 	for _, d := range r.DropMetrics {
-		metrics += len(d.Metrics)
-		metricSeries += d.Series
+		count += len(d.Metrics)
 	}
-	for _, d := range r.DropLabels {
-		labelSeries += d.Saved()
+	metrics, labels, rules := r.saved()
+	together := metrics + labels + rules
+
+	columns := []string{"Recommendation", "Count", "Series saved"}
+	money := func(int, string) string { return "" } // the last column, if there is a price
+	if r.Price != nil {
+		columns = append(columns, "Saved per month")
+		money = func(series int, bold string) string {
+			return " " + bold + r.Price.money(r.Price.of(series)) + bold + " |"
+		}
 	}
-	w.table("Recommendation", "Count", "Series saved")
-	w.line("| Drop metrics that nothing uses | %d | %s |", metrics, w.share(metricSeries))
-	w.line("| Remove labels that no query needs | %d | %s |", len(r.DropLabels), w.share(labelSeries))
-	w.line("| Remove recording rules whose result nothing uses | %d | %s |", len(r.RemoveRules), w.share(sum(r.RemoveRules)))
-	w.line("| **Together** | | **%s** |", w.share(metricSeries+labelSeries+sum(r.RemoveRules)))
+	w.table(columns...)
+	w.line("| Drop metrics that nothing uses | %d | %s |%s", count, w.share(metrics), money(metrics, ""))
+	w.line("| Remove labels that no query needs | %d | %s |%s", len(r.DropLabels), w.share(labels), money(labels, ""))
+	w.line("| Remove recording rules whose result nothing uses | %d | %s |%s", len(r.RemoveRules), w.share(rules), money(rules, ""))
+	w.line("| **Together** | | **%s** |%s", w.share(together), money(together, "**"))
 	w.line("")
+	if r.Price != nil {
+		w.line("The money is an estimate, with the price that was given: %.2f %s per 1,000 active series and month. Free amounts and",
+			r.Price.PerThousand, r.Price.Currency)
+		w.line("discounts are not taken into account.")
+		w.line("")
+	}
 }
 
 func (w *markdown) dropMetrics(drops []MetricDrop) {

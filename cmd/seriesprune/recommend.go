@@ -22,6 +22,8 @@ type recommendOptions struct {
 
 	format        string
 	ignoreUnnamed []string
+	price         float64
+	currency      string
 }
 
 func recommendCommand() *cobra.Command {
@@ -32,6 +34,9 @@ func recommendCommand() *cobra.Command {
 		Long: `recommend writes a report of what can be removed from Mimir or Prometheus, why, and
 how many active series that saves: metrics that nothing uses, labels that no query needs,
 and recording rules whose result nothing uses. It changes nothing.
+
+With --price, the report also says how much money that saves. Give what you pay for
+1,000 active series per month; the README has examples.
 
 It needs Grafana, and Mimir or Prometheus. Give it the query log too, otherwise it
 can't know about queries that people type by hand.
@@ -47,6 +52,14 @@ are recognized in the query log and don't count as use.
     --prometheus-url https://prometheus.example.com --query-log query.log > report.md`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Checked before anything is read, because that can take minutes.
+			if cmd.Flags().Changed("price") {
+				if err := new(recommend.Report).SetPrice(opts.price, opts.currency); err != nil {
+					return fmt.Errorf("recommend: --price: %w", err)
+				}
+			} else if cmd.Flags().Changed("currency") {
+				return errors.New("recommend: --currency also needs --price")
+			}
 			if err := runRecommend(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), opts); err != nil {
 				return fmt.Errorf("recommend: %w", err)
 			}
@@ -56,6 +69,8 @@ are recognized in the query log and don't count as use.
 	opts.addFlags(cmd)
 	flags := cmd.Flags()
 	flags.StringVar(&opts.format, "format", "markdown", "markdown or json")
+	flags.Float64Var(&opts.price, "price", 0, "what you pay for 1,000 active series per month, to show the savings in money")
+	flags.StringVar(&opts.currency, "currency", "USD", "currency of --price")
 	flags.StringArrayVar(&opts.ignoreUnnamed, "ignore-unnamed", nil,
 		"title of a dashboard, rule or alert that may read any metric, once you have checked that this is no problem (repeatable)")
 	return cmd
@@ -99,6 +114,11 @@ func runRecommend(ctx context.Context, out, log io.Writer, opts recommendOptions
 	report.Time = time.Now().Format(time.DateOnly)
 	report.Checked = a.checked
 	report.Warnings = slices.Concat(a.warnings, report.Warnings)
+	if opts.price != 0 {
+		if err := report.SetPrice(opts.price, opts.currency); err != nil {
+			return fmt.Errorf("--price: %w", err)
+		}
+	}
 
 	if opts.format == "json" {
 		encoder := json.NewEncoder(out)

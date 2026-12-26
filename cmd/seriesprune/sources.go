@@ -464,7 +464,7 @@ func readQueryLogFiles(paths []string, start time.Time) (querylog.Log, error) {
 		return log, fmt.Errorf("--query-log: %w", err)
 	}
 	if log.Oldest.IsZero() {
-		return log, errors.New("--query-log: no queries found that were sent to Prometheus in the last days (see --log-days)")
+		return log, errors.New("--query-log: no queries found that were sent to Prometheus in the last days (see --log-days). Was the log rotated? Give the older files too")
 	}
 	return log, nil
 }

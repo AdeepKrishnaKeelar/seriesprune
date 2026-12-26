@@ -104,13 +104,13 @@ func TestRecommend(t *testing.T) {
 
 func TestRecommendMarkdown(t *testing.T) {
 	url := recommendServer(t, `sum(a_total)`)
-	out, err := runCLI("recommend", "--grafana-url", url, "--mimir-url", url, "--ignore-unnamed", "nobody")
+	out, err := runCLI("recommend", "--grafana-url", url, "--mimir-url", url, "--ignore-unnamed", "nobody", "--price", "6.5", "--currency", "EUR")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
 		`Warning: --ignore-unnamed "nobody" has no effect`,
-		"| Drop metrics that nothing uses | 2 | 50 (82.0%) |",
+		"| Drop metrics that nothing uses | 2 | 50 (82.0%) | 0.33 EUR |",
 		"| `c_total` | 30 (49.2%) |  |",
 	} {
 		if !strings.Contains(out, want) {
@@ -129,6 +129,9 @@ func TestRecommendBadFlags(t *testing.T) {
 		{urls[:2], "--mimir-url"},
 		{append(slices.Clone(urls), "--format", "pdf"), "--format"},
 		{append(slices.Clone(urls), "--loki-url", "http://localhost"), "--loki-selector"},
+		{append(slices.Clone(urls), "--price", "-1"), "--price"},
+		{append(slices.Clone(urls), "--price", "0"), "more than 0"},
+		{append(slices.Clone(urls), "--currency", "EUR"), "--currency also needs --price"},
 	}
 	for _, tt := range tests {
 		if _, err := runCLI(append([]string{"recommend"}, tt.args...)...); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
