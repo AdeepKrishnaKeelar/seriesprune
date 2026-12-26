@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/djordjelakicevic/seriesprune/internal/deliver"
 	"github.com/djordjelakicevic/seriesprune/internal/generate/otel"
 	"github.com/djordjelakicevic/seriesprune/internal/generate/promop"
 	"github.com/djordjelakicevic/seriesprune/internal/recommend"
@@ -22,8 +25,12 @@ const (
 	forServiceMonitor = "servicemonitor"
 )
 
+// maxReportAge is how old a report can be before generate warns about it.
+const maxReportAge = 7 * 24 * time.Hour
+
 type generateOptions struct {
 	target   string
+	write    string
 	mimirURL string
 	tenant   string
 }
@@ -34,7 +41,7 @@ func generateCommand() *cobra.Command {
 		Use:   "generate report.json",
 		Short: "Generate config that applies the recommendations",
 		Long: `generate turns a report of "recommend --format json" into config that applies it.
-It only prints the config. Adding it to your setup is up to you.
+It prints the config, or changes a file that you have with --write.
 
   --for otel-collector   Processors for the OpenTelemetry Collector that scrapes the
                          metrics. They drop metrics and remove labels.
@@ -42,12 +49,19 @@ It only prints the config. Adding it to your setup is up to you.
                          job. They only drop metrics, because removing labels needs
                          adding up. Mimir is asked which job has which metric.
 
+With --write, the processors go into the collector config in that file, and into its
+metrics pipelines that scrape. Nothing else in the file changes, and what an earlier
+run removes stays removed. The config can be the whole file, the config section of an
+OpenTelemetryCollector or of Helm values, or text in a ConfigMap. Committing the change
+is up to you.
+
 Use one of the two, not both. If you don't want one of the recommendations, delete
 its whole entry in drop_metrics or drop_labels from the report first.
 
 Tokens are read from the environment, never from flags:
   MIMIR_TOKEN or MIMIR_TOKEN_FILE       optional bearer token`,
 		Example: `  seriesprune generate report.json --for otel-collector > seriesprune.yaml
+  seriesprune generate report.json --for otel-collector --write collector.yaml
   seriesprune generate report.json --for servicemonitor \
     --mimir-url https://mimir.example.com/prometheus --tenant demo > relabelings.yaml`,
 		Args: cobra.ExactArgs(1),
@@ -60,6 +74,7 @@ Tokens are read from the environment, never from flags:
 	}
 	flags := cmd.Flags()
 	flags.StringVar(&opts.target, "for", "", forCollector+" or "+forServiceMonitor)
+	flags.StringVar(&opts.write, "write", "", "file with collector config to change, for --for "+forCollector)
 	flags.StringVar(&opts.mimirURL, "mimir-url", "", "Mimir to ask for jobs, for --for "+forServiceMonitor)
 	flags.StringVar(&opts.tenant, "tenant", "", "Mimir tenant (X-Scope-OrgID)")
 	return cmd
@@ -73,15 +88,24 @@ func runGenerate(ctx context.Context, out, log io.Writer, path string, opts gene
 	if opts.target == forServiceMonitor && opts.mimirURL == "" {
 		return errors.New("--mimir-url is needed, to find out which job has which metric")
 	}
+	if opts.target != forCollector && opts.write != "" {
+		return fmt.Errorf("--write only works with --for %s", forCollector)
+	}
 	report, err := readReport(path)
 	if err != nil {
 		return err
+	}
+	if made, err := time.Parse(time.DateOnly, report.Time); err == nil && time.Since(made) > maxReportAge {
+		fmt.Fprintf(log, "Warning: the report is from %s. Something may use these metrics by now; better make a new one.\n", report.Time)
 	}
 	if len(report.BlockedBy) > 0 {
 		return errors.New("the report has no recommendations, because some queries could read any metric; it says which")
 	}
 	if n := len(report.RemoveRules); n > 0 {
 		fmt.Fprintf(log, "Note: the report also names %d recording rules to remove. Do that where your rules are kept.\n", n)
+	}
+	if opts.target == forCollector && opts.write != "" {
+		return writeCollector(log, report, opts.write)
 	}
 	if opts.target == forCollector {
 		return generateCollector(out, log, report)
@@ -107,13 +131,54 @@ func generateCollector(out, log io.Writer, report recommend.Report) error {
 	if err != nil {
 		return err
 	}
+	noteSkipped(log, skipped)
+	if !ok {
+		return errNothing
+	}
+	return nil
+}
+
+var errNothing = errors.New("the report recommends nothing that the collector could remove")
+
+func noteSkipped(log io.Writer, skipped otel.Skipped) {
 	if skipped.Metrics > 0 {
 		fmt.Fprintf(log, "Note: %d unused metrics (%d series) stay. They are the counts and sums of histograms whose buckets are in use, "+
 			"and the collector can't remove them on their own.\n", skipped.Metrics, skipped.Series)
 	}
-	if !ok {
-		return errors.New("the report recommends nothing that the collector could remove")
+}
+
+// writeCollector changes the collector config in a file.
+func writeCollector(log io.Writer, report recommend.Report, path string) error {
+	old, err := os.ReadFile(path) //nolint:gosec // changing the file that the user names is the point
+	if err != nil {
+		return err
 	}
+	var skipped otel.Skipped
+	changed, places, err := deliver.AddProcessors(old, otel.Names(), func(existing map[string]any) (deliver.Processors, error) {
+		names, settings, s, err := otel.Update(report, existing)
+		if err == nil && len(names) == 0 {
+			err = errNothing
+		}
+		skipped = s
+		return deliver.Processors{Names: names, YAML: settings}, err
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	noteSkipped(log, skipped)
+	if bytes.Equal(old, changed) {
+		fmt.Fprintf(log, "%s is up to date.\n", path)
+		return nil
+	}
+	// The file exists, so it keeps its owner and permissions.
+	if err := os.WriteFile(path, changed, 0o600); err != nil { //nolint:gosec // as above
+		return err
+	}
+	fmt.Fprintf(log, "Changed %s:\n", path)
+	for _, place := range places {
+		fmt.Fprintf(log, "  %s\n", place)
+	}
+	fmt.Fprintln(log, "Look at the change with git diff, and check the config with: otelcol validate")
 	return nil
 }
 
