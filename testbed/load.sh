@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fill the testbed with public example data: the kube-prometheus dashboards go
-# to Grafana, its rules to Mimir. Also adds an example alert to Grafana, runs a
+# to Grafana, its rules to Mimir and Prometheus. Also adds an example alert to Grafana, runs a
 # query that no dashboard or rule contains, and creates the read-only Grafana token that
 # seriesprune uses. Safe to re-run.
 set -euo pipefail
@@ -43,10 +43,20 @@ for name in "${RULES[@]}"; do
     done
 done
 
-log "a query by hand, for the query log"
+# The files are PrometheusRule objects, which the Prometheus Operator reads.
+log "rules -> Prometheus"
+for name in "${RULES[@]}"; do
+  kubectl apply --server-side -f "$DIR/rules-$name.yaml" >/dev/null
+done
+
+log "a query by hand, for the query logs"
 curl -sS --fail-with-body -o /dev/null -G -H "X-Scope-OrgID: $TENANT" \
   --data-urlencode 'query=topk(3, sum by (user) (cortex_ingester_active_series))' \
   "http://localhost:$PORT/prometheus/api/v1/query"
+PROMETHEUS_PORT=18084
+forward monitoring prometheus-prometheus "$PROMETHEUS_PORT" 9090
+curl -sS --fail-with-body -o /dev/null -G \
+  --data-urlencode 'query=topk(3, prometheus_engine_query_log_enabled)' "http://localhost:$PROMETHEUS_PORT/api/v1/query"
 
 # A service account is a Grafana user for programs. Viewer can only read.
 GRAFANA_PORT=18082
