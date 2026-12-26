@@ -2,13 +2,31 @@
 
 > Working name. Pre-alpha: it shows which metrics are used, recommends what to drop, and generates the config for it. Opening a pull request with that config is not built yet.
 
-A **read-only** analyzer for self-hosted Grafana Mimir and Prometheus. It works
-out which metrics and labels nobody uses (from Grafana dashboards, ruler rules,
+A **read-only** analyzer for self-hosted Grafana Mimir. It works out
+which metrics and labels nobody uses (from Grafana dashboards, ruler rules,
 query logs and cardinality) and generates config that removes them safely:
 OTel Collector processors and Prometheus Operator `metricRelabelings`,
 delivered as a Git pull request.
 
 It never writes to Grafana, Mimir or Loki.
+
+## Requirements
+
+| What | Needed for | Details |
+| --- | --- | --- |
+| Grafana Mimir | rules, series counts and all recommendations | Turn on `cardinality_analysis_enabled` in Mimir's `limits`; it is off by default. Tested with 3.2.6. |
+| Grafana | dashboards and alerts | A service account token with the Viewer role. |
+| Loki with Mimir's logs | optional: queries that are in no dashboard or rule | Mimir's `query_stats_enabled` (on by default) and its default log format. JSON logs can't be read yet. |
+| OpenTelemetry Collector **0.146** or newer | generated config that drops metrics | A build with the `filter` and `transform` processors, such as `contrib` or `k8s`. |
+| OpenTelemetry Collector **0.160** or newer | generated config that also removes labels | It uses `shared_cache` of the transform processor, which the collector still calls **experimental**: a later version may change it. |
+| Prometheus Operator CRDs | `generate --for servicemonitor` | ServiceMonitors or PodMonitors, read by the Prometheus Operator or by the OpenTelemetry Target Allocator. |
+
+The generated collector config is tested in CI with version 0.162, and was also
+tried with 0.160 and 0.167. After adding it to your own config, check that with
+`otelcol validate --config <file>` before you roll it out.
+
+Prometheus without Mimir is not supported yet: it has no API for some of what
+seriesprune reads.
 
 ## Try it
 
@@ -102,7 +120,8 @@ If you don't want one of the recommendations, delete its whole entry in
 `drop_metrics` or `drop_labels`. Then use **one** of these two:
 
 **OpenTelemetry Collector**: processors that drop metrics and remove labels.
-Removing labels needs version 0.160 or newer, the rest 0.146.
+Removing labels needs version 0.160 or newer, the rest 0.146 (see
+[Requirements](#requirements)).
 
 ```sh
 ./bin/seriesprune generate report.json --for otel-collector > seriesprune.yaml
