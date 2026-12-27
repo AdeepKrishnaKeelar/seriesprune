@@ -145,6 +145,8 @@ spec:
     limits:
       memory: 512Mi
   serviceAccount: agent
+  tolerations: # also run on nodes that take no normal pods, such as the control plane
+    - operator: Exists
   targetAllocator:
     enabled: true
     serviceAccount: agent-targetallocator
