@@ -309,9 +309,13 @@ results.
 | [metrics-usage](https://github.com/perses/metrics-usage) | A server with an API that says where each metric is used | Recommends what to remove, and writes config |
 | [Adaptive Metrics](https://grafana.com/docs/grafana-cloud/observe-and-act/adaptive-telemetry/adaptive-metrics/) | Does this in Grafana Cloud, and also adds up across pods | For Prometheus and Mimir that you run yourself. Labels such as `pod` are only reported |
 
-## Quick start (development)
+## Contributing
 
-Requires Go 1.27, golangci-lint v2, Docker, kind, kubectl and helm.
+Contributions are welcome, also from people who are new to Go or to Prometheus.
+[`CONTRIBUTING.md`](CONTRIBUTING.md) says how to set up and test,
+[`ARCHITECTURE.md`](ARCHITECTURE.md) how the program works, and the
+[good first issues](https://github.com/djordjelakicevic/seriesprune/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+are a place to start.
 
 ```sh
 make help          # list targets
