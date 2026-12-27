@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -457,7 +459,11 @@ func readQueryLogFiles(paths []string, start time.Time) (querylog.Log, error) {
 			return querylog.Log{}, fmt.Errorf("--query-log: %w", err)
 		}
 		defer file.Close()
-		files = append(files, file)
+		reader, err := queryLogReader(file)
+		if err != nil {
+			return querylog.Log{}, fmt.Errorf("--query-log: %s: %w", path, err)
+		}
+		files = append(files, namedReader{reader: reader, path: path})
 	}
 	log, err := querylog.ReadFiles(files, start)
 	if err != nil {
@@ -467,6 +473,39 @@ func readQueryLogFiles(paths []string, start time.Time) (querylog.Log, error) {
 		return log, errors.New("--query-log: no queries found that were sent to Prometheus in the last days (see --log-days). Was the log rotated? Give the older files too")
 	}
 	return log, nil
+}
+
+// queryLogReader returns a reader for a query log file. A gzip-compressed file,
+// such as a rotated query.log.1.gz, is decompressed. Gzip files are recognized
+// by their first two bytes (1f 8b), not by their name.
+func queryLogReader(file *os.File) (io.Reader, error) {
+	buffered := bufio.NewReader(file)
+	magic, err := buffered.Peek(2)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if len(magic) < 2 || magic[0] != 0x1f || magic[1] != 0x8b {
+		return buffered, nil
+	}
+	gz, err := gzip.NewReader(buffered)
+	if err != nil {
+		return nil, err
+	}
+	return gz, nil
+}
+
+// namedReader adds the file path to read errors, so a damaged file is named.
+type namedReader struct {
+	reader io.Reader
+	path   string
+}
+
+func (n namedReader) Read(p []byte) (int, error) {
+	read, err := n.reader.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return read, fmt.Errorf("%s: %w", n.path, err)
+	}
+	return read, err
 }
 
 // secret reads a secret from the environment variable name, or from the file

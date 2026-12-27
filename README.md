@@ -129,6 +129,8 @@ hand. They are listed as "other queries".
   newest part, often less than an hour. Use Loki there.
 - If several Prometheus replicas answer queries, read the logs of all of them:
   `--query-log` can be repeated.
+- Rotated logs that are compressed with gzip, such as `query.log.1.gz`, can be
+  given as they are. They are recognized by their content, not by their name.
 
 ### What can't be seen from a Prometheus
 
