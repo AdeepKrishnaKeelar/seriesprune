@@ -2,22 +2,45 @@
 
 # seriesprune
 
-> Working name. Pre-alpha: it shows which metrics are used, recommends what to drop, and writes the config for it into your files. Committing the change is up to you.
-
 A **read-only** analyzer for self-hosted Prometheus and Grafana Mimir. It works
 out which metrics and labels nobody uses (from Grafana dashboards, rules,
 query logs and series counts) and generates config that removes them safely:
 OTel Collector processors, Prometheus Operator `metricRelabelings` or Prometheus
 `metric_relabel_configs`, ready for review in Git.
 
-It never writes to Grafana, Mimir, Prometheus or Loki.
+It never writes to Grafana, Mimir, Prometheus or Loki. It changes a file of
+yours only if you ask for it with `--write`, and committing that is up to you.
+
+> This is a young project. Until version 1.0, options and the report can change.
+> Read what it recommends before you apply it.
+
+A part of a report, from a small test cluster with public dashboards:
+
+> | Recommendation | Count | Series saved |
+> | --- | --- | --- |
+> | Drop metrics that nothing uses | 1590 | 13671 (80.3%) |
+> | Remove labels that no query needs | 8 | 17 (0.1%) |
+> | Remove recording rules whose result nothing uses | 8 | 59 (0.3%) |
+>
+> | Metric to drop | Series saved | Note |
+> | --- | --- | --- |
+> | `container_memory_failures_total` | 312 (1.8%) | |
+> | `cortex_request_message_bytes` | 234 (1.4%) | `_bucket`, `_count`, `_sum` |
+> | `cortex_request_duration_seconds` | 197 (1.2%) | only `_bucket`, `_sum`; still in use: `_count` |
+>
+> | Metric | Remove label | Series | Labels that are needed | Used by |
+> | --- | --- | --- | --- | --- |
+> | `rest_client_requests_total` | `method` | 9 → 6 | `code`, `instance`, `job`, `metrics_path` | dashboard “Kubernetes / Kubelet”, 4 more |
+
+The share is this high because that cluster has no dashboards for most of what
+it scrapes. Expect less from yours.
 
 ## Requirements
 
 | What | Needed for | Details |
 | --- | --- | --- |
-| Prometheus | rules, series counts and all recommendations, **or** use Mimir | Nothing to turn on. Tested with 3.17. |
-| Grafana Mimir | the same, instead of Prometheus | Turn on `cardinality_analysis_enabled` in Mimir's `limits`; it is off by default. Tested with 3.2.6. |
+| Prometheus | rules, series counts and all recommendations, **or** use Mimir | Nothing to turn on. Tested with 3.17 and 2.55. |
+| Grafana Mimir | the same, instead of Prometheus | Turn on `cardinality_analysis_enabled` in Mimir's `limits`; it is off by default. Tested with 3.2.7. |
 | Grafana | dashboards and alerts | A service account token with the Viewer role. |
 | A query log | optional: queries that are in no dashboard or rule | See [Query log](#query-log). For Mimir: `query_stats_enabled` (on by default), and its logs in Loki in the default format. Mimir's JSON logs can't be read yet. |
 | OpenTelemetry Collector **0.146** or newer | generated config that drops metrics | A build with the `filter` and `transform` processors, such as `contrib` or `k8s`. |
@@ -28,13 +51,23 @@ The generated collector config is tested in CI with version 0.162, and was also
 tried with 0.160 and 0.167. After adding it to your own config, check that with
 `otelcol validate --config <file>` before you roll it out.
 
+## Install
+
+Download the archive for your system from the
+[releases](https://github.com/djordjelakicevic/seriesprune/releases) and unpack
+it: it is a single program without dependencies. [Verifying a release](#verifying-a-release)
+shows how to check it. Or build it with Go 1.27 or newer:
+
+```sh
+go install github.com/djordjelakicevic/seriesprune/cmd/seriesprune@latest
+```
+
 ## Try it
 
 See what a single query uses:
 
 ```sh
-make build
-./bin/seriesprune analyze --query 'sum by (job) (rate(http_requests_total{code="500"}[5m]))'
+seriesprune analyze --query 'sum by (job) (rate(http_requests_total{code="500"}[5m]))'
 ```
 
 ```
@@ -47,7 +80,7 @@ which ones nothing uses. The metrics with the most series come first:
 
 ```sh
 export GRAFANA_TOKEN=...   # service account token with the Viewer role
-./bin/seriesprune analyze \
+seriesprune analyze \
   --grafana-url https://grafana.example.com \
   --mimir-url https://mimir.example.com/prometheus --tenant my-tenant \
   --loki-url https://loki.example.com --loki-selector '{namespace="mimir"}'
@@ -56,7 +89,7 @@ export GRAFANA_TOKEN=...   # service account token with the Viewer role
 With a Prometheus instead of Mimir:
 
 ```sh
-./bin/seriesprune analyze \
+seriesprune analyze \
   --grafana-url https://grafana.example.com \
   --prometheus-url https://prometheus.example.com --query-log query.log
 ```
@@ -111,7 +144,7 @@ there before you drop anything.
 and how many active series that saves:
 
 ```sh
-./bin/seriesprune recommend \
+seriesprune recommend \
   --grafana-url https://grafana.example.com \
   --mimir-url https://mimir.example.com/prometheus --tenant my-tenant \
   --loki-url https://loki.example.com --loki-selector '{namespace="mimir"}' > report.md
@@ -145,7 +178,7 @@ Give what you pay for 1,000 active series per month, and the report shows what
 the recommendations save:
 
 ```sh
-./bin/seriesprune recommend ... --price 13 --currency USD > report.md
+seriesprune recommend ... --price 13 --currency USD > report.md
 ```
 
 Some public list prices for 1,000 series and month, seen on 2026-12-26. They
@@ -172,7 +205,7 @@ depend on how often you scrape, because the services charge for samples:
 have.
 
 ```sh
-./bin/seriesprune recommend ... --format json > report.json   # options as above
+seriesprune recommend ... --format json > report.json   # options as above
 ```
 
 If you don't want one of the recommendations, delete its whole entry in
@@ -183,7 +216,7 @@ Removing labels needs version 0.160 or newer, the rest 0.146 (see
 [Requirements](#requirements)).
 
 ```sh
-./bin/seriesprune generate report.json --for otel-collector > seriesprune.yaml
+seriesprune generate report.json --for otel-collector > seriesprune.yaml
 ```
 
 - They belong in the collector that *scrapes* the metrics, before `batch`. Only
@@ -202,7 +235,7 @@ Or let `--write` put them into your own file. That is the file in your Git
 repository, never anything in the cluster:
 
 ```sh
-./bin/seriesprune generate report.json --for otel-collector --write collector.yaml
+seriesprune generate report.json --for otel-collector --write collector.yaml
 git diff
 ```
 
@@ -228,11 +261,12 @@ git diff
   ```
 
 **Prometheus Operator**: `metricRelabelings` for ServiceMonitors and
-PodMonitors, one part per job. This also works for ServiceMonitors that the
+PodMonitors, one part per job. The job of a PodMonitor is usually called
+`namespace/name`, after the PodMonitor. This also works for ServiceMonitors that the
 OpenTelemetry Target Allocator reads.
 
 ```sh
-./bin/seriesprune generate report.json --for servicemonitor \
+seriesprune generate report.json --for servicemonitor \
   --mimir-url https://mimir.example.com/prometheus --tenant my-tenant > relabelings.yaml
 ```
 
@@ -240,7 +274,7 @@ OpenTelemetry Target Allocator reads.
 for the `scrape_configs`.
 
 ```sh
-./bin/seriesprune generate report.json --for prometheus \
+seriesprune generate report.json --for prometheus \
   --prometheus-url https://prometheus.example.com > relabelings.yaml
 ```
 
@@ -254,10 +288,26 @@ Good to know:
   them. `--write` does that for you.
 - Histograms are dropped as a whole, or lose their buckets if only the count or
   the sum is in use. An unused count or sum stays if the rest is in use.
+- If the Target Allocator reads your monitors, dropped buckets leave one behind:
+  the collector always adds the bucket `+Inf` itself, with the same value as the
+  count. New reports list it again; there is nothing more to do.
 - Metrics whose labels are removed get the time at which they were scraped,
   even if the program sent a time of its own.
 - When a target goes away, the last value of such a metric stays visible for up
   to five minutes.
+
+## How is this different from...
+
+As their own documentation described them on 2026-12-27; we haven't compared
+results.
+
+| Tool | What it does | What is different here |
+| --- | --- | --- |
+| [mimirtool analyze](https://grafana.com/docs/mimir/latest/manage/tools/mimirtool/#analyze) | Lists the metrics that Grafana dashboards and rules use, and the ones in Mimir or Prometheus that they don't | Also reads the query log, works per label, and writes config |
+| [Cardamon](https://github.com/dominikhei/cardamon) | Finds unused metrics from dashboards, rules and Prometheus' query log. Has a web page, makes drop rules | Also reads Mimir's rules and query log, removes labels, and writes config for the OpenTelemetry Collector. No web page |
+| [wallflower](https://github.com/mateusgetulio/wallflower) | Finds unused metrics from dashboards and rules of Prometheus or Mimir, and labels with very many values. Has an HTML report and a check for CI, makes drop rules and collector config | Also reads the query log. Recommends a label only if no query found needs it, and then adds the series up instead of just deleting the label |
+| [metrics-usage](https://github.com/perses/metrics-usage) | A server with an API that says where each metric is used | Recommends what to remove, and writes config |
+| [Adaptive Metrics](https://grafana.com/docs/grafana-cloud/observe-and-act/adaptive-telemetry/adaptive-metrics/) | Does this in Grafana Cloud, and also adds up across pods | For Prometheus and Mimir that you run yourself. Labels such as `pod` are only reported |
 
 ## Quick start (development)
 
