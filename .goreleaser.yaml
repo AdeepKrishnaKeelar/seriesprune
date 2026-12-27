@@ -58,14 +58,28 @@ signs:
       - --yes # non-interactive: accept the Sigstore terms in CI
     output: true
 
+# The text of the release page: one line per commit, without names and email
+# addresses (the default format shows them).
 changelog:
   sort: asc
-  use: github
+  use: git
+  format: "{{ .Message }} ({{ .SHA }})"
   filters:
     exclude:
+      - "^Merge "
       - "^docs:"
       - "^chore:"
+      - "^ci:"
       - "^test:"
+  groups:
+    - title: New
+      regexp: '^feat(\(.+\))?!?:'
+      order: 0
+    - title: Fixed
+      regexp: '^fix(\(.+\))?!?:'
+      order: 1
+    - title: Other
+      order: 999
 
 release:
   # Explicit so the config doesn't depend on the local git remote.
