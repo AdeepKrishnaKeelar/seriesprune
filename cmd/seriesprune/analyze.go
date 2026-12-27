@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,7 @@ type analyzeOptions struct {
 	queries []string
 	sources bool
 	unused  bool
+	format  string
 }
 
 func analyzeCommand() *cobra.Command {
@@ -61,6 +63,7 @@ queries (--query). Give at least one.
 	cmd.MarkFlagsMutuallyExclusive("sources", "unused")
 	// StringArray, not StringSlice: a slice flag would split queries at commas.
 	flags.StringArrayVarP(&opts.queries, "query", "q", nil, "PromQL query to analyze (repeatable)")
+	flags.StringVar(&opts.format, "format", "table", "table or json")
 	return cmd
 }
 
@@ -75,6 +78,12 @@ func analyze(ctx context.Context, out, log io.Writer, opts analyzeOptions) error
 	}
 	if opts.unused && opts.url() == "" {
 		return errors.New("--unused also needs --mimir-url or --prometheus-url, to know which metrics exist")
+	}
+	if opts.format != "table" && opts.format != "json" {
+		return errors.New("--format must be table or json")
+	}
+	if opts.format == "json" && opts.sources {
+		return errors.New("--sources only works with --format table")
 	}
 
 	a, err := readSources(ctx, log, opts.sourceOptions)
@@ -94,6 +103,9 @@ func analyze(ctx context.Context, out, log io.Writer, opts analyzeOptions) error
 			return cmp.Compare(a.series[y.Name], a.series[x.Name]) // most series first
 		})
 		a.reportUnused(metrics, opts)
+	}
+	if opts.format == "json" {
+		return printJSON(out, metrics, a.series, opts.unused)
 	}
 	switch {
 	case opts.unused:
@@ -233,4 +245,57 @@ func describeLabels(m usage.Metric) string {
 	default:
 		return names
 	}
+}
+
+// analyzeEntry is one metric in the JSON output of analyze. It holds names and
+// counts only, never label values.
+type analyzeEntry struct {
+	Name      string         `json:"name"`
+	Series    *int           `json:"series,omitempty"`
+	UsedBy    []usage.Source `json:"used_by"`
+	Labels    []string       `json:"labels"`
+	AllLabels bool           `json:"all_labels"`
+}
+
+// unusedEntry is one metric in the JSON output of analyze --unused.
+type unusedEntry struct {
+	Name   string `json:"name"`
+	Series int    `json:"series"`
+}
+
+// printJSON writes the metrics as one JSON list. With unused, only the metrics
+// that nothing uses are listed, like the unused table.
+func printJSON(out io.Writer, metrics []usage.Metric, series map[string]int, unused bool) error {
+	encoder := json.NewEncoder(out)
+	encoder.SetIndent("", "  ")
+	if unused {
+		list := []unusedEntry{}
+		for _, m := range metrics {
+			if !m.Used() {
+				list = append(list, unusedEntry{Name: m.Name, Series: series[m.Name]})
+			}
+		}
+		return encoder.Encode(list)
+	}
+	list := []analyzeEntry{}
+	for _, m := range metrics {
+		e := analyzeEntry{
+			Name:      m.Name,
+			UsedBy:    m.Sources,
+			Labels:    m.Labels,
+			AllLabels: m.AllLabels,
+		}
+		if e.UsedBy == nil {
+			e.UsedBy = []usage.Source{}
+		}
+		if e.Labels == nil {
+			e.Labels = []string{}
+		}
+		if series != nil && !m.Pattern {
+			n := series[m.Name]
+			e.Series = &n
+		}
+		list = append(list, e)
+	}
+	return encoder.Encode(list)
 }

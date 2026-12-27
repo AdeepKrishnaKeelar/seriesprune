@@ -75,6 +75,9 @@ METRIC               USED BY  LABELS USED
 http_requests_total  1 query  code, job
 ```
 
+`--format json` writes the result as a JSON list instead, for scripts.
+`--format table` is the default. `--unused` works with both formats.
+
 See which metrics your dashboards, alerts, rules and logged queries use, and
 which ones nothing uses. The metrics with the most series come first:
 
