@@ -1,0 +1,39 @@
+name: Something is wrong
+description: An error, a wrong recommendation, or config that doesn't work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Everything here is public.** Please replace real host names, tenants, job names, dashboard titles and
+        metric names of your company with made-up ones, and never paste a token.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: If a metric or label was wrongly called unused, please add the query that uses it.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: The command and its output
+      description: Replace the addresses. Tokens are not part of the command, they come from the environment.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of seriesprune
+      description: The output of `seriesprune --version`
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions of the rest, as far as they matter
+      placeholder: |
+        Mimir or Prometheus:
+        Grafana:
+        OpenTelemetry Collector or Prometheus Operator:

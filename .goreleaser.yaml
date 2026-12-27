@@ -73,3 +73,4 @@ release:
     owner: djordjelakicevic
     name: seriesprune
   draft: true # review the release page before publishing it
+  prerelease: auto # versions such as v0.1.0-rc.1 are not shown as the latest release

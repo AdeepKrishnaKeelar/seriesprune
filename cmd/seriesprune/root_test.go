@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
@@ -45,6 +46,31 @@ func TestRootCommand(t *testing.T) {
 			}
 			if !strings.Contains(out, tt.want) {
 				t.Errorf("run(%q) output = %q, want it to contain %q", tt.args, out, tt.want)
+			}
+		})
+	}
+}
+
+func TestVersion(t *testing.T) {
+	unset := info{version: "dev", commit: "none", date: "unknown"}
+	recorded := func(version string) *debug.BuildInfo {
+		return &debug.BuildInfo{Main: debug.Module{Version: version}}
+	}
+	tests := []struct {
+		name  string
+		info  info
+		build *debug.BuildInfo
+		want  string
+	}{
+		{"release", info{"0.1.0", "abc123", "2026-01-02"}, recorded("v0.0.0-2026"), "0.1.0 (commit abc123, built 2026-01-02)"},
+		{"go install", unset, recorded("v0.1.0"), "0.1.0"},
+		{"no version recorded", unset, recorded("(devel)"), "dev"},
+		{"nothing recorded", unset, nil, "dev"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.info.withRecorded(tt.build).String(); got != tt.want {
+				t.Errorf("version = %q, want %q", got, tt.want)
 			}
 		})
 	}

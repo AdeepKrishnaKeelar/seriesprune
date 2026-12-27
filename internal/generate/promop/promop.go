@@ -44,9 +44,10 @@ func Metrics(r recommend.Report) (drop, skipped []string) {
 // drop, by the job that has them.
 func Write(out io.Writer, date string, metrics map[string][]string) error {
 	return write(out, date, metrics, "metricRelabelings", "sourceLabels", []string{
-		"There is one part per job. Add it to the endpoints of the ServiceMonitor (or the podMetricsEndpoints of the",
-		"PodMonitor) that scrapes the job. Usually the job has the name of the Kubernetes Service. If there are",
-		"metricRelabelings already, add the item to that list. To undo it, remove the item again.",
+		"There is one part per job. Add it to the ServiceMonitor or PodMonitor that scrapes the job:",
+		"- ServiceMonitor: under endpoints, to each item. Usually the job has the name of the Kubernetes Service.",
+		"- PodMonitor: under podMetricsEndpoints, to each item. Usually the job is \"namespace/name of the PodMonitor\".",
+		"If there are metricRelabelings already, add the item to that list. To undo it, remove the item again.",
 	})
 }
 

@@ -1,0 +1,16 @@
+name: Question or idea
+description: Something is unclear, or missing
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Everything here is public.** Please replace real host names, tenants and names of your company with made-up
+        ones, and never paste a token.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question or idea
+      description: It helps to know what you run, for example Mimir or Prometheus, and how the metrics get there.
+    validations:
+      required: true
