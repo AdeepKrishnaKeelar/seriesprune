@@ -26,7 +26,7 @@ A part of a report, from a small test cluster with public dashboards:
 > | --- | --- | --- |
 > | `container_memory_failures_total` | 312 (1.8%) | |
 > | `cortex_request_message_bytes` | 234 (1.4%) | `_bucket`, `_count`, `_sum` |
-> | `cortex_request_duration_seconds` | 197 (1.2%) | only `_bucket`, `_sum`; still in use: `_count` |
+> | `cortex_request_duration_seconds` | 197 (1.2%) | only `_bucket`, `_sum`; must stay: `_count` |
 >
 > | Metric | Remove label | Series | Labels that are needed | Used by |
 > | --- | --- | --- | --- | --- |
@@ -167,6 +167,17 @@ The report also lists what it does *not* recommend, with the reason: labels of
 gauges, labels that need adding up across targets such as pods, and metrics that
 can't be dropped at scrape time.
 
+A metric that is only used once a year, for example by a yearly report, can look
+unused. Protect it with `--keep`:
+
+```sh
+seriesprune recommend ... --keep yearly_report_runs_total --keep 'billing_.*'
+```
+
+Such a metric is not changed at all: it keeps its labels too. Like in PromQL, a
+regular expression has to fit the whole name. For a histogram, the name without
+`_bucket` means all of its parts.
+
 - `--format json` writes the same for programs.
 - `--price` adds what that saves in money, see below.
 - If a dashboard, rule or alert can read any metric, for example through a
@@ -175,7 +186,7 @@ can't be dropped at scrape time.
 - To count series, `recommend` runs `count` queries, at most four at a time. They
   don't count as use.
 - It reads what is there now. A metric for a yearly report, or a query that ran
-  before the query log starts, is not known.
+  before the query log starts, is not known. Use `--keep` for those.
 
 ### Savings in money
 

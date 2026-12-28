@@ -24,6 +24,7 @@ type recommendOptions struct {
 	ignoreUnnamed []string
 	price         float64
 	currency      string
+	keep          []string
 }
 
 func recommendCommand() *cobra.Command {
@@ -53,6 +54,9 @@ are recognized in the query log and don't count as use.
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// Checked before anything is read, because that can take minutes.
+			if _, err := recommend.ParseKeep(opts.keep); err != nil {
+				return fmt.Errorf("recommend: --keep: %w", err)
+			}
 			if cmd.Flags().Changed("price") {
 				if err := new(recommend.Report).SetPrice(opts.price, opts.currency); err != nil {
 					return fmt.Errorf("recommend: --price: %w", err)
@@ -73,6 +77,8 @@ are recognized in the query log and don't count as use.
 	flags.StringVar(&opts.currency, "currency", "USD", "currency of --price")
 	flags.StringArrayVar(&opts.ignoreUnnamed, "ignore-unnamed", nil,
 		"title of a dashboard, rule or alert that may read any metric, once you have checked that this is no problem (repeatable)")
+	flags.StringArrayVar(&opts.keep, "keep", nil,
+		"metric to keep as it is even if nothing seems to use it, or a regular expression such as 'billing_.*' (repeatable)")
 	return cmd
 }
 
@@ -86,6 +92,11 @@ func runRecommend(ctx context.Context, out, log io.Writer, opts recommendOptions
 	}
 	if err := opts.check(); err != nil {
 		return err
+	}
+
+	keep, err := recommend.ParseKeep(opts.keep)
+	if err != nil {
+		return fmt.Errorf("--keep: %w", err)
 	}
 
 	a, err := readSources(ctx, log, opts.sourceOptions)
@@ -107,6 +118,7 @@ func runRecommend(ctx context.Context, out, log io.Writer, opts recommendOptions
 		Recorded:   a.recorded,
 		KeepLabels: a.keepLabels,
 		AnyMetric:  a.blockers(opts.ignoreUnnamed),
+		Keep:       keep,
 	}, a.server)
 	if err != nil {
 		return err

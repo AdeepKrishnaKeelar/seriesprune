@@ -128,7 +128,8 @@ type labelCandidate struct {
 }
 
 // candidate sums up what the queries need from a family. ok is false if they
-// need all labels, or if there is nothing to save.
+// need all labels, if the user wants to keep the metric as it is, or if there is
+// nothing to save.
 func candidate(in Input, f family) (c labelCandidate, ok bool) {
 	c = labelCandidate{
 		family: f,
@@ -139,6 +140,9 @@ func candidate(in Input, f family) (c labelCandidate, ok bool) {
 	}
 	maps.Copy(c.needed, in.KeepLabels)
 	for _, m := range f.parts {
+		if in.keeps(f, m.Name) {
+			return c, false
+		}
 		if !m.Used() {
 			continue // will be dropped as a whole
 		}

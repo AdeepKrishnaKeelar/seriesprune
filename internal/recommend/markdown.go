@@ -145,7 +145,7 @@ func describeParts(d MetricDrop) string {
 	}
 	switch {
 	case len(d.StillUsed) > 0:
-		return "only " + endings(d.Metrics) + "; still in use: " + endings(d.StillUsed)
+		return "only " + endings(d.Metrics) + "; must stay: " + endings(d.StillUsed)
 	case len(d.Metrics) > 1:
 		return endings(d.Metrics)
 	default:
@@ -224,7 +224,7 @@ func (w *markdown) information(r *Report) {
 		w.labelTable(r.Aggregate)
 	}
 	if len(r.Kept) > 0 {
-		w.line("## Unused, but can't be dropped at scrape time")
+		w.line("## Unused, but not dropped")
 		w.line("")
 		w.metricTable("Metric", r.Kept)
 	}

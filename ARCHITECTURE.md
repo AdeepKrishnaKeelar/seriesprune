@@ -138,6 +138,7 @@ A missed query could make a needed metric look unused. Found on the testbed:
 | Mimir lists at most 500 metrics per request | we ask in groups; an incomplete answer is an error |
 | Loki returns at most 5,000 lines per request | we ask for page after page, and count each line once |
 | The query log is shorter than 30 days | a warning; metrics from a monthly report could be missing |
+| A metric of a job that runs once a year looks unused | the owner names it with `--keep`; it is then left alone, labels included. A part of a histogram that is kept counts as still used, otherwise the config would drop the whole histogram (`internal/recommend/keep.go`) |
 | The query log was rotated, and only our own queries are left | counts as an empty log: the whole run fails |
 | Nothing is found in the log, for example because of a wrong selector | the whole run fails |
 
