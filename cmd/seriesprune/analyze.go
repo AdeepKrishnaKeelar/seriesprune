@@ -255,6 +255,12 @@ type analyzeEntry struct {
 	UsedBy    []usage.Source `json:"used_by"`
 	Labels    []string       `json:"labels"`
 	AllLabels bool           `json:"all_labels"`
+
+	// OtherQueries counts the queries in the query log that are in no
+	// dashboard, rule or alert, like other_logged_queries in the recommend
+	// report. Without it, a metric that only these queries use would look
+	// unused, because used_by is empty.
+	OtherQueries int `json:"other_logged_queries"`
 }
 
 // unusedEntry is one metric in the JSON output of analyze --unused.
@@ -280,10 +286,11 @@ func printJSON(out io.Writer, metrics []usage.Metric, series map[string]int, unu
 	list := []analyzeEntry{}
 	for _, m := range metrics {
 		e := analyzeEntry{
-			Name:      m.Name,
-			UsedBy:    m.Sources,
-			Labels:    m.Labels,
-			AllLabels: m.AllLabels,
+			Name:         m.Name,
+			UsedBy:       m.Sources,
+			Labels:       m.Labels,
+			AllLabels:    m.AllLabels,
+			OtherQueries: m.Others.Count,
 		}
 		if e.UsedBy == nil {
 			e.UsedBy = []usage.Source{}

@@ -125,3 +125,36 @@ func TestAnalyzeFormatBadValue(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// A metric that only other logged queries use must not look unused.
+func TestAnalyzeFormatJSONOtherLoggedQueries(t *testing.T) {
+	url := prometheusServer(t, nil)
+	var out, log bytes.Buffer
+	cmd := rootCommand(info{version: "1.2.3"})
+	cmd.SetOut(&out)
+	cmd.SetErr(&log)
+	cmd.SetArgs([]string{"analyze", "--prometheus-url", url, "--query-log", writeQueryLog(t), "--format", "json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var got []analyzeEntry
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, out.String())
+	}
+	if len(got) != 3 {
+		t.Fatalf("want 3 metrics:\n%s", out.String())
+	}
+	others := map[string]int{}
+	for _, e := range got {
+		others[e.Name] = e.OtherQueries
+	}
+	want := map[string]int{"in_log": 1, "in_rule": 0, "unused": 0}
+	for name, n := range want {
+		if others[name] != n {
+			t.Errorf("%s: other_logged_queries = %d, want %d\n%s", name, others[name], n, out.String())
+		}
+	}
+	if !strings.Contains(out.String(), `"other_logged_queries": 0`) {
+		t.Errorf("other_logged_queries is left out when it is 0:\n%s", out.String())
+	}
+}
