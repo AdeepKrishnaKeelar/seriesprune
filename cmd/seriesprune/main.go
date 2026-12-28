@@ -1,5 +1,5 @@
 // Command seriesprune finds metrics and labels that nobody uses in Grafana
-// Mimir or Prometheus, and generates config that removes them.
+// Mimir, Prometheus or Thanos, and generates config that removes them.
 package main
 
 import (

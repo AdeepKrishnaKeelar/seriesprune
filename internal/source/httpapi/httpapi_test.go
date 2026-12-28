@@ -3,17 +3,18 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
 
 func TestNewRejectsBadURLs(t *testing.T) {
-	for _, url := range []string{"", "grafana.example.com", "ftp://example.com", "https://", "https://user:hunter2@example.com", "http://hunter2 bad"} {
-		_, err := New(url, nil)
+	for _, address := range []string{"", "grafana.example.com", "ftp://example.com", "https://", "https://user:hunter2@example.com", "http://hunter2 bad"} {
+		_, err := New(address, nil)
 		if err == nil {
-			t.Errorf("New(%q) succeeded, want an error", url)
+			t.Errorf("New(%q) succeeded, want an error", address)
 		} else if strings.Contains(err.Error(), "hunter2") {
-			t.Errorf("New(%q) error reveals the password: %v", url, err)
+			t.Errorf("New(%q) error reveals the password: %v", address, err)
 		}
 	}
 }
@@ -78,5 +79,31 @@ func TestGet(t *testing.T) {
 				t.Errorf("error reveals the token: %v", err)
 			}
 		})
+	}
+}
+
+func TestAlwaysSend(t *testing.T) {
+	var got string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.RawQuery
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+	client, err := New(server.URL, Bearer(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.AlwaysSend(url.Values{"partial_response": {"false"}})
+	// One after the other, because parameters of one request must not stay for the next.
+	for _, tt := range []struct {
+		query url.Values
+		want  string
+	}{
+		{url.Values{"query": {"up"}}, "partial_response=false&query=up"},
+		{nil, "partial_response=false"},
+	} {
+		if _, err := client.Get(t.Context(), "x", tt.query); err != nil || got != tt.want {
+			t.Errorf("sent %q, %v, want %q", got, err, tt.want)
+		}
 	}
 }

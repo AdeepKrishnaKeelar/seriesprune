@@ -54,15 +54,15 @@ flowchart LR
   G --> F
 ```
 
-Rules, series counts and query logs come from Mimir **or** from a Prometheus. `cmd/seriesprune/server.go` is the
+Rules, series counts and query logs come from Mimir, a Prometheus **or** Thanos. `cmd/seriesprune/server.go` is the
 only place that knows which one; the rest of the program doesn't care:
 
-| | Mimir (`--mimir-url`) | Prometheus (`--prometheus-url`) |
-| --- | --- | --- |
-| rules | `config/v1/rules`, the stored ones | `api/v1/rules`, the running ones (it has no others) |
-| series counts | cardinality API | `count by (__name__) (...)`, up to 500 metrics per query |
-| query log | Loki | a file (`--query-log`), or Loki |
-| our own queries in that log | known by our name (user agent) | known by the comment `# seriesprune` at their end |
+| | Mimir (`--mimir-url`) | Prometheus (`--prometheus-url`) | Thanos (`--thanos-url`) |
+| --- | --- | --- | --- |
+| rules | `config/v1/rules`, the stored ones | `api/v1/rules`, the running ones (it has no others) | the same, for all servers behind it |
+| series counts | cardinality API | `count by (__name__) (...)`, up to 500 metrics per query | the same, in every replica (`dedup=false`) |
+| query log | Loki | a file (`--query-log`), or Loki | the log of the query frontend, from Loki |
+| our own queries in that log | known by our name (user agent) | known by the comment `# seriesprune` at their end | the same |
 
 | Box | Folder |
 | --- | --- |
@@ -99,10 +99,11 @@ only place that knows which one; the rest of the program doesn't care:
    |     |-- model.Add()           internal/usage/usage.go              remembers who uses what
    |     '-- client.Alerts()       internal/source/grafana/alerts.go    alert rules stored in Grafana
    |
-   |-- addServer()                 Mimir or Prometheus, see cmd/seriesprune/server.go
+   |-- addServer()                 Mimir, Prometheus or Thanos, see cmd/seriesprune/server.go
    |                               rules, with internal/source/ruler/ruler.go
    |                               series counts, with internal/source/cardinality/cardinality.go
-   |     '-- warnCopies()          Prometheus only: is it used from places that we can't see?
+   |     |-- warnCopies()          Prometheus only: is it used from places that we can't see?
+   |     '-- addThanos()           Thanos only: do all servers behind it answer? which labels does it add?
    |-- addQueryLog()               queries that were run, with internal/source/querylog/
    |                               querylog.go reads Loki, file.go reads a file
    |                               promql.Shape() tells dashboard queries from others
@@ -128,10 +129,13 @@ A missed query could make a needed metric look unused. Found on the testbed:
 | A query can't be parsed | a warning; every metric whose name appears in its text counts as used |
 | A query reads metrics without naming them: `{job="api"}` | we ask Mimir which metrics that are, and they count as used |
 | A query can read any metric: `{__name__=~".+"}`, or a variable that holds the metric name | `analyze` prints a warning. `recommend` recommends nothing until you have looked at it (`--ignore-unnamed "title"`) |
-| Our own count queries end up in the query log, and would look like use next time | Mimir logs our name `seriesprune`; for Prometheus, every query ends with the comment `# seriesprune`. Those lines are left out |
+| Our own count queries end up in the query log, and would look like use next time | Mimir logs our name `seriesprune`; for Prometheus and Thanos, every query ends with the comment `# seriesprune`. Those lines are left out |
 | `mimirtool analyze` counts the series of every metric, so afterwards every metric is in the query log | it marks its queries with the label `__ignore_usage__`. A query in which every selector has that mark is left out, and the number of them is shown (`internal/promql/ignored.go`) |
 | A Prometheus sends its metrics on, or Thanos or another Prometheus reads from it | a warning. What is used there can't be seen |
-| Somebody gives a Mimir to `--prometheus-url`: its list of running rules can be incomplete | we ask the server what it is, and stop |
+| Somebody gives a Mimir or a Thanos to `--prometheus-url`: their list of running rules can be incomplete | we ask the server what it is, and stop |
+| A server behind Thanos hangs: Thanos answers 200, leaves its data out and adds a warning | queries ask for `partial_response=false`, which makes it an error. For rules that doesn't exist, so a warning there is an error |
+| A server behind Thanos is gone: its rules are missing without any warning | `/api/v1/stores` shows it for a while (seen with 0.42.5: less than a minute), and we stop. After that nothing shows it, so every run prints how many servers there are, and warns if there is no Ruler |
+| Thanos shows replicas as one, and adds external labels that are not there when metrics are scraped | we count every replica, and never recommend those labels |
 | Rules run queries too, and Prometheus logs them | those lines are left out, the rules are known already |
 | Adding up series changes the result of `max`, `avg`, `count` or `x > 5` | such metrics keep all their labels |
 | `label_values(job)` lists a label of all metrics together | that label is never recommended for removal |

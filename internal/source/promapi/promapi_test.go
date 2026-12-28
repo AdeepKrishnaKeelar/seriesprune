@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/djordjelakicevic/seriesprune/internal/source/httpapi"
 )
 
 func fakeMimir(t *testing.T, path, answer string) (*Client, *http.Request) {
@@ -20,11 +22,11 @@ func fakeMimir(t *testing.T, path, answer string) (*Client, *http.Request) {
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	client, err := New(server.URL+"/prometheus", "", "demo")
+	api, err := httpapi.New(server.URL+"/prometheus", httpapi.Header("", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return client, &last
+	return New(api), &last
 }
 
 func TestNames(t *testing.T) {
@@ -98,6 +100,25 @@ func TestIsMimir(t *testing.T) {
 		if got, err := client.IsMimir(t.Context()); err != nil || got != want {
 			t.Errorf("IsMimir() = %v, %v for %s", got, err, answer)
 		}
+	}
+}
+
+func TestStores(t *testing.T) {
+	// The answer of a real Thanos 0.42.5, shortened, with other addresses.
+	client, _ := fakeMimir(t, "api/v1/stores", `{"status":"success","data":{
+		"rule":[{"name":"192.0.2.1:10901","lastError":"rpc error: code = Unavailable","labelSets":[{"ruler":"a"}]}],
+		"sidecar":[{"name":"192.0.2.2:10901","lastError":null,"labelSets":[{"cluster":"x","replica":"0"}]},
+			{"name":"192.0.2.3:10901","lastError":null,"labelSets":[{"cluster":"x","replica":"1"},{"cluster":"y"}]}]}}`)
+	got, err := client.Stores(t.Context())
+	want := Stores{Rulers: 1, Others: 2, Down: 1, ExternalLabels: []string{"cluster", "replica", "ruler"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Stores() = %+v, %v, want %+v", got, err, want)
+	}
+
+	// A Prometheus doesn't have this API.
+	client, _ = fakeMimir(t, "something/else", "")
+	if _, err := client.Stores(t.Context()); err == nil {
+		t.Error("Stores() should fail if the server is no Thanos")
 	}
 }
 

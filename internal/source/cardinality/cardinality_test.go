@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/djordjelakicevic/seriesprune/internal/source/httpapi"
 )
 
 // fakeMimir has the given metrics. Like Mimir, it returns no more than limit
@@ -55,10 +57,11 @@ func TestSeriesCounts(t *testing.T) {
 	for i := range 3 * maxMetrics {
 		series[fmt.Sprintf("metric_with_a_name_of_normal_length_%d", i)] = i + 1
 	}
-	client, err := New(fakeMimir(t, series, maxMetrics).URL+"/prometheus", "", "demo")
+	api, err := httpapi.New(fakeMimir(t, series, maxMetrics).URL+"/prometheus", httpapi.Header("", "demo"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	client := New(api)
 	got, err := client.FromMimir(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -75,10 +78,11 @@ func TestSeriesCounts(t *testing.T) {
 
 // A Mimir with a lower limit than ours must cause an error, not missing metrics.
 func TestSeriesCountsIncomplete(t *testing.T) {
-	client, err := New(fakeMimir(t, map[string]int{"a": 1, "b": 1, "c": 1}, 2).URL+"/prometheus", "", "")
+	api, err := httpapi.New(fakeMimir(t, map[string]int{"a": 1, "b": 1, "c": 1}, 2).URL+"/prometheus", httpapi.Header("", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
+	client := New(api)
 	if _, err := client.FromMimir(t.Context()); err == nil || !strings.Contains(err.Error(), "2 of 3 metrics") {
 		t.Errorf("error = %v, want it to say that the answer is incomplete", err)
 	}
@@ -99,10 +103,11 @@ func TestFromPrometheus(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client, err := New(server.URL, "", "")
+	api, err := httpapi.New(server.URL, httpapi.Header("", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
+	client := New(api)
 	got, err := client.FromPrometheus(t.Context())
 	if want := map[string]int{"a": 1234567, "b.c": 2}; err != nil || !maps.Equal(got, want) {
 		t.Errorf("FromPrometheus() = %v, %v, want %v", got, err, want)

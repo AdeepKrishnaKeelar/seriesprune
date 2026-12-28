@@ -34,15 +34,9 @@ type Client struct {
 	api *httpapi.Client
 }
 
-// New returns a client for a Prometheus, or for Mimir's Prometheus API, for
-// example http://mimir:8080/prometheus. tenant is for Mimir, and may be empty.
-func New(baseURL, token, tenant string) (*Client, error) {
-	api, err := httpapi.New(baseURL, httpapi.Header(token, tenant))
-	if err != nil {
-		return nil, err
-	}
-	return &Client{api: api}, nil
-}
+// New returns a client for a Prometheus, or for something with the same API: a
+// Thanos, or Mimir at an address such as http://mimir:8080/prometheus.
+func New(api *httpapi.Client) *Client { return &Client{api: api} }
 
 // FromMimir returns the number of active series of every metric. Active means
 // that Mimir received a sample recently, by default in the last 20 minutes.

@@ -1,4 +1,4 @@
-// Package promapi asks Mimir or Prometheus about metrics through the standard
+// Package promapi asks Mimir, Prometheus or Thanos about metrics through the standard
 // Prometheus query API: what their labels and types are, and how many series they have.
 package promapi
 
@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -18,7 +19,7 @@ import (
 	"github.com/djordjelakicevic/seriesprune/internal/source/httpapi"
 )
 
-// Client reads from one Prometheus, or one Mimir tenant.
+// Client reads from one Prometheus, one Thanos, or one Mimir tenant.
 type Client struct {
 	api *httpapi.Client
 
@@ -27,15 +28,9 @@ type Client struct {
 	now time.Time
 }
 
-// New returns a client for a Prometheus, or for Mimir's Prometheus API, for
-// example http://mimir:8080/prometheus. tenant is for Mimir, and may be empty.
-func New(baseURL, token, tenant string) (*Client, error) {
-	api, err := httpapi.New(baseURL, httpapi.Header(token, tenant))
-	if err != nil {
-		return nil, err
-	}
-	return &Client{api: api, now: time.Now()}, nil
-}
+// New returns a client for a Prometheus, or for something with the same API: a
+// Thanos, or Mimir at an address such as http://mimir:8080/prometheus.
+func New(api *httpapi.Client) *Client { return &Client{api: api, now: time.Now()} }
 
 // IsMimir says whether the server is a Mimir.
 func (c *Client) IsMimir(ctx context.Context) (bool, error) {
@@ -46,6 +41,55 @@ func (c *Client) IsMimir(ctx context.Context) (bool, error) {
 	}
 	err := c.api.GetJSON(ctx, "api/v1/status/buildinfo", nil, &response)
 	return strings.Contains(response.Data.Application, "Mimir"), err
+}
+
+// Stores are the servers that a Thanos gets its data from.
+type Stores struct {
+	Rulers int // how many of them are a Thanos Ruler
+	Others int // sidecars, store gateways, ...
+	Down   int // how many of all these don't answer
+
+	// ExternalLabels are the names of the labels that Thanos knows from the
+	// config of these servers. They are not on the metrics when these are scraped.
+	ExternalLabels []string
+}
+
+// Stores asks a Thanos for its servers. Only Thanos has this API, so any other
+// server answers with an error.
+//
+// A server that is down is only in this list for a while. After that, nothing
+// tells that it is missing.
+func (c *Client) Stores(ctx context.Context) (Stores, error) {
+	var response struct {
+		Data map[string][]struct { // by type, such as "sidecar" or "rule"
+			LastError any                 `json:"lastError"` // null if there is none
+			LabelSets []map[string]string `json:"labelSets"`
+		} `json:"data"`
+	}
+	if err := c.api.GetJSON(ctx, "api/v1/stores", nil, &response); err != nil {
+		return Stores{}, err
+	}
+	var result Stores
+	labels := map[string]bool{}
+	for kind, servers := range response.Data {
+		if kind == "rule" {
+			result.Rulers += len(servers)
+		} else {
+			result.Others += len(servers)
+		}
+		for _, server := range servers {
+			if server.LastError != nil {
+				result.Down++
+			}
+			for _, set := range server.LabelSets {
+				for name := range set {
+					labels[name] = true
+				}
+			}
+		}
+	}
+	result.ExternalLabels = slices.Sorted(maps.Keys(labels))
+	return result, nil
 }
 
 // SendsCopies says whether a Prometheus sends its metrics to another system,

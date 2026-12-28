@@ -49,7 +49,11 @@ func (r *Report) checked() string {
 	if c.LogSince != "" {
 		text += fmt.Sprintf(" and %d logged queries since %s", c.LoggedQueries, c.LogSince)
 	}
-	return text + fmt.Sprintf(". %s has %d metrics with %d active series.", r.Server, r.Total.Metrics, r.Total.Series)
+	text += fmt.Sprintf(". %s has %d metrics with %d active series.", r.Server, r.Total.Metrics, r.Total.Series)
+	if r.Server == "Thanos" {
+		text += " Series are counted in every replica."
+	}
+	return text
 }
 
 type markdown struct {

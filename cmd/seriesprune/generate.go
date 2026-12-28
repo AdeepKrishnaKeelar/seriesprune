@@ -48,8 +48,8 @@ It prints the config, or changes a file that you have with --write.
                          metrics. They drop metrics and remove labels.
   --for servicemonitor   metricRelabelings for ServiceMonitors and PodMonitors, by
                          job. They only drop metrics, because removing labels needs
-                         adding up. Mimir or Prometheus is asked which job has
-                         which metric.
+                         adding up. The server with the metrics is asked which
+                         job has which metric.
   --for prometheus       The same as metric_relabel_configs, for a Prometheus with a
                          config file of its own.
 
@@ -64,7 +64,8 @@ its whole entry in drop_metrics or drop_labels from the report first.
 
 Tokens are read from the environment, never from flags:
   MIMIR_TOKEN or MIMIR_TOKEN_FILE       optional bearer token
-  PROMETHEUS_TOKEN or PROMETHEUS_TOKEN_FILE   the same`,
+  PROMETHEUS_TOKEN or PROMETHEUS_TOKEN_FILE   the same
+  THANOS_TOKEN or THANOS_TOKEN_FILE     the same`,
 		Example: `  seriesprune generate report.json --for otel-collector > seriesprune.yaml
   seriesprune generate report.json --for otel-collector --write collector.yaml
   seriesprune generate report.json --for servicemonitor \
@@ -92,7 +93,7 @@ func runGenerate(ctx context.Context, out, log io.Writer, path string, opts gene
 		return fmt.Errorf("--for must be %s, %s or %s", forCollector, forServiceMonitor, forPrometheus)
 	}
 	if opts.target != forCollector && opts.url() == "" {
-		return errors.New("--mimir-url or --prometheus-url is needed, to find out which job has which metric")
+		return errors.New("--mimir-url, --prometheus-url or --thanos-url is needed, to find out which job has which metric")
 	}
 	if opts.target != forCollector && opts.write != "" {
 		return fmt.Errorf("--write only works with --for %s", forCollector)
@@ -109,6 +110,9 @@ func runGenerate(ctx context.Context, out, log io.Writer, path string, opts gene
 	}
 	if n := len(report.RemoveRules); n > 0 {
 		fmt.Fprintf(log, "Note: the report also names %d recording rules to remove. Do that where your rules are kept.\n", n)
+	}
+	if report.Server == "Thanos" {
+		fmt.Fprintln(log, "Note: Thanos can have the same metric from several places. The config belongs in every Prometheus or collector that scrapes it.")
 	}
 	if opts.target == forCollector && opts.write != "" {
 		return writeCollector(log, report, opts.write)
@@ -197,10 +201,11 @@ func generateRelabelings(ctx context.Context, out, log io.Writer, report recomme
 	if n := len(report.DropLabels); n > 0 {
 		fmt.Fprintf(log, "Note: labels of %d metrics are not removed. Only the OpenTelemetry Collector can do that.\n", n)
 	}
-	client, err := opts.connect(ctx)
+	api, err := opts.connect(ctx)
 	if err != nil {
 		return err
 	}
+	client := promapi.New(api)
 	jobs, err := client.LabelValues(ctx, "job")
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", opts.name(), err)

@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +23,7 @@ func prometheusServer(t *testing.T, changes map[string]string) string {
 
 		"/api/v1/status/buildinfo":      `{"data":{"version":"3.17.0"}}`,
 		"/api/v1/status/config":         `{"data":{"yaml":"global: {}"}}`,
+		"/api/v1/stores":                "404", // only Thanos has it
 		"/api/v1/rules":                 `{"data":{"groups":[{"name":"g","file":"f","rules":[{"type":"alerting","name":"A","query":"sum(in_rule) > 1"}]}]}}`,
 		"/api/v1/label/__name__/values": `{"data":["in_rule","in_log","unused"]}`,
 		"/api/v1/label/job/values":      `{"data":["api"]}`,
@@ -37,6 +40,8 @@ func prometheusServer(t *testing.T, changes map[string]string) string {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := r.URL.Path
+		// These two are asked to find out what the server is.
+		isThanos := answers["/api/v1/stores"] != "404" && key != "/api/v1/stores" && key != "/api/v1/status/buildinfo"
 		if key == "/api/v1/query" {
 			query := r.FormValue("query")
 			if !strings.HasSuffix(query, " # seriesprune") {
@@ -48,18 +53,27 @@ func prometheusServer(t *testing.T, changes map[string]string) string {
 				}
 			}
 		}
+		// By default, Thanos leaves out what it can't get.
+		if ofGrafana := strings.HasPrefix(key, "/api/search") || strings.HasPrefix(key, "/api/ruler"); isThanos && !ofGrafana &&
+			(r.FormValue("partial_response") != "false" || r.FormValue("dedup") != "false") {
+			t.Errorf("Thanos isn't asked for a complete answer: %s", r.URL)
+		}
 		answer, ok := answers[key]
 		if !ok || r.Method != http.MethodGet {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
 		}
-		if answer == "" {
+		switch answer {
+		case "":
 			http.Error(w, "no", http.StatusForbidden)
+			return
+		case "404":
+			http.NotFound(w, r)
 			return
 		}
 		fmt.Fprint(w, answer)
 	}))
 	t.Cleanup(server.Close)
-	for _, name := range []string{"GRAFANA_TOKEN", "GRAFANA_TOKEN_FILE", "PROMETHEUS_TOKEN", "PROMETHEUS_TOKEN_FILE"} {
+	for _, name := range []string{"GRAFANA_TOKEN", "GRAFANA_TOKEN_FILE", "PROMETHEUS_TOKEN", "PROMETHEUS_TOKEN_FILE", "THANOS_TOKEN", "THANOS_TOKEN_FILE"} {
 		t.Setenv(name, "")
 	}
 	return server.URL
@@ -129,6 +143,7 @@ func TestPrometheusErrors(t *testing.T) {
 		wantErr string
 	}{
 		{[]string{"--prometheus-url", mimir}, "Use --mimir-url"},
+		{[]string{"--prometheus-url", prometheusServer(t, thanosAnswers(nil))}, "Use --thanos-url"},
 		{[]string{"--prometheus-url", mimir, "--mimir-url", mimir}, "none of the others"},
 		{[]string{"--prometheus-url", mimir, "--tenant", "x"}, "none of the others"},
 		{[]string{"--mimir-url", mimir, "--query-log", "x"}, "--query-log only works with --prometheus-url"},
@@ -185,5 +200,81 @@ func TestQueryLogOfOtherTools(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("output is missing %q:\n%s", want, out)
 		}
+	}
+}
+
+// thanosAnswers are what a Thanos answers in another way than a Prometheus: here
+// with two sidecars and a Ruler.
+func thanosAnswers(changes map[string]string) map[string]string {
+	answers := map[string]string{
+		"/api/v1/stores": `{"data":{"rule":[{"lastError":null,"labelSets":[{"ruler":"a"}]}],
+			"sidecar":[{"lastError":null,"labelSets":[{"cluster":"x","replica":"0"}]},{"lastError":null,"labelSets":[{"cluster":"x","replica":"1"}]}]}}`,
+		"/api/v1/labels": `{"data":["__name__","cluster","instance","job","replica"]}`,
+	}
+	maps.Copy(answers, changes)
+	return answers
+}
+
+func TestThanos(t *testing.T) {
+	url := prometheusServer(t, thanosAnswers(nil))
+	out, err := runCLI("recommend", "--grafana-url", url, "--thanos-url", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"# What can be removed from Thanos", "1 Thanos rules", "Thanos has 3 metrics with 7 active series. Series are counted in every replica.",
+		"Rulers 1, others 2", "no --loki-url given", "| `unused` |",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output is missing %q:\n%s", want, out)
+		}
+	}
+	for _, not := range []string{"Mimir", "Prometheus", "knows no Thanos Ruler"} {
+		if strings.Contains(out, not) {
+			t.Errorf("output contains %q:\n%s", not, out)
+		}
+	}
+}
+
+// If a part of Thanos is down, metrics that are in use would look unused.
+func TestThanosIncomplete(t *testing.T) {
+	const down = `{"data":{"rule":[{"name":"192.0.2.7:10901","lastError":"rpc error","labelSets":[]}],"sidecar":[{"lastError":null}]}}`
+	tests := []struct {
+		name    string
+		changes map[string]string
+		wantErr string // or else a warning
+		want    string
+	}{
+		{"server down", map[string]string{"/api/v1/stores": down}, "1 of its 2 servers can't be reached", ""},
+		{"rules missing", map[string]string{"/api/v1/rules": `{"data":{"groups":[]},"warnings":["192.0.2.7:10901 is down"]}`}, "some are missing", ""},
+		{"no servers", map[string]string{"/api/v1/stores": `{"data":{}}`}, "no servers to get data from", ""},
+		{"not a Thanos", map[string]string{"/api/v1/stores": "404"}, "this is no Thanos", ""},
+		{"no Ruler", map[string]string{"/api/v1/stores": `{"data":{"sidecar":[{"lastError":null}]}}`}, "", "knows no Thanos Ruler"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := runCLI("analyze", "--thanos-url", prometheusServer(t, thanosAnswers(tt.changes)))
+			if tt.wantErr == "" {
+				if err != nil || !strings.Contains(out, tt.want) {
+					t.Errorf("error = %v, output should contain %q:\n%s", err, tt.want, out)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) || strings.Contains(err.Error(), "192.0.2.7") {
+				t.Errorf("error = %v, want it to mention %q, and no addresses", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// Thanos adds these labels after scraping, so nothing can remove them there.
+func TestThanosExternalLabels(t *testing.T) {
+	url := prometheusServer(t, thanosAnswers(nil))
+	a, err := readSources(t.Context(), io.Discard, sourceOptions{serverOptions: serverOptions{thanosURL: url}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]bool{"cluster": true, "replica": true, "ruler": true}; !maps.Equal(a.keepLabels, want) {
+		t.Errorf("labels to keep = %v, want %v", a.keepLabels, want)
 	}
 }

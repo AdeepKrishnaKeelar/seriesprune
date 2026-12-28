@@ -1,4 +1,4 @@
-// Package recommend works out what can be removed from Mimir or Prometheus,
+// Package recommend works out what can be removed from Mimir, Prometheus or Thanos,
 // and what that saves: metrics that nothing uses, and labels that no query needs.
 //
 // It only recommends what can't change the result of any query that was found.
@@ -20,7 +20,7 @@ import (
 
 // Input is what is known about the metrics.
 type Input struct {
-	Server  string            // "Mimir" or "Prometheus"
+	Server  string            // "Mimir", "Prometheus" or "Thanos"
 	Metrics []usage.Metric    // the use of every metric
 	Series  map[string]int    // active series of every metric
 	Types   map[string]string // "counter", "gauge", ...; may be incomplete
@@ -41,7 +41,7 @@ type Input struct {
 // programs may depend on them.
 type Report struct {
 	Time     string   `json:"time"`
-	Server   string   `json:"server"` // where the metrics are: "Mimir" or "Prometheus"
+	Server   string   `json:"server"` // where the metrics are: "Mimir", "Prometheus" or "Thanos"
 	Checked  Checked  `json:"checked"`
 	Warnings []string `json:"warnings"`
 
