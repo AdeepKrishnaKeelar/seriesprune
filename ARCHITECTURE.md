@@ -129,6 +129,7 @@ A missed query could make a needed metric look unused. Found on the testbed:
 | A query reads metrics without naming them: `{job="api"}` | we ask Mimir which metrics that are, and they count as used |
 | A query can read any metric: `{__name__=~".+"}`, or a variable that holds the metric name | `analyze` prints a warning. `recommend` recommends nothing until you have looked at it (`--ignore-unnamed "title"`) |
 | Our own count queries end up in the query log, and would look like use next time | Mimir logs our name `seriesprune`; for Prometheus, every query ends with the comment `# seriesprune`. Those lines are left out |
+| `mimirtool analyze` counts the series of every metric, so afterwards every metric is in the query log | it marks its queries with the label `__ignore_usage__`. A query in which every selector has that mark is left out, and the number of them is shown (`internal/promql/ignored.go`) |
 | A Prometheus sends its metrics on, or Thanos or another Prometheus reads from it | a warning. What is used there can't be seen |
 | Somebody gives a Mimir to `--prometheus-url`: its list of running rules can be incomplete | we ask the server what it is, and stop |
 | Rules run queries too, and Prometheus logs them | those lines are left out, the rules are known already |

@@ -156,3 +156,34 @@ func TestGenerateForPrometheus(t *testing.T) {
 		}
 	}
 }
+
+// "mimirtool analyze" queries every metric. If that counted as use, nothing
+// would look unused for as long as the query log goes back.
+func TestQueryLogOfOtherTools(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "query.log")
+	var lines strings.Builder
+	for _, query := range []string{
+		`in_log > 0`,
+		`count by (job) (in_log{__ignore_usage__=""})`, `count by (job) (unused{__ignore_usage__=""})`,
+	} {
+		fmt.Fprintf(&lines, `{"time":%q,"params":{"query":%q},"httpRequest":{"path":"/api/v1/query"}}`+"\n", time.Now().Format(time.RFC3339Nano), query)
+	}
+	if err := os.WriteFile(path, []byte(lines.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	url := prometheusServer(t, nil)
+	out, err := runCLI("analyze", "--prometheus-url", url, "--query-log", path, "--sources")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Read 1 logged queries, 1 different ones,",
+		"Left out 2 logged queries of tools that only look at metrics",
+		"unused\n  series: 5\n  used by nothing\n",
+		"query log, other queries: 1 times", // in_log, once and not twice
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output is missing %q:\n%s", want, out)
+		}
+	}
+}

@@ -391,9 +391,14 @@ func (a *analysis) addQueryLog(ctx context.Context, opts sourceOptions) error {
 		return err
 	}
 
-	runs, others := 0, 0
+	runs, different, others, ignored := 0, 0, 0, 0
 	for _, q := range log.Queries {
+		if promql.AsksToBeIgnored(q.Expr) {
+			ignored += q.Count
+			continue
+		}
 		runs += q.Count
+		different++
 		selectors, err := promql.Analyze(q.Expr)
 		if err != nil {
 			if !q.Failed { // a query that never worked uses nothing
@@ -415,7 +420,10 @@ func (a *analysis) addQueryLog(ctx context.Context, opts sourceOptions) error {
 	a.unreadable += log.Unreadable
 	a.checked.LoggedQueries, a.checked.LogSince = runs, log.Oldest.Format(time.DateOnly)
 	fmt.Fprintf(a.log, "Read %d logged queries, %d different ones, since %s. Not counted: %d lookups of names and labels.\n",
-		runs, len(log.Queries), log.Oldest.Format(time.DateOnly), log.Lookups)
+		runs, different, log.Oldest.Format(time.DateOnly), log.Lookups)
+	if ignored > 0 {
+		fmt.Fprintf(a.log, "Left out %d logged queries of tools that only look at metrics, such as mimirtool. They are marked with __ignore_usage__.\n", ignored)
+	}
 	if len(a.shapes) > 0 {
 		fmt.Fprintf(a.log, "%d of them are not in any dashboard, rule or alert that was read (\"other queries\").\n", others)
 	}
