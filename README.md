@@ -134,6 +134,9 @@ hand. They are listed as "other queries".
   `--query-log` can be repeated.
 - Rotated logs that are compressed with gzip, such as `query.log.1.gz`, can be
   given as they are. They are recognized by their content, not by their name.
+- Queries that are marked with the label `__ignore_usage__` don't count as use.
+  `mimirtool analyze` marks its queries like this, because it runs one for every
+  metric.
 
 ### What can't be seen from a Prometheus
 
