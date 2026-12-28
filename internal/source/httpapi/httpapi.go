@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -30,6 +31,7 @@ type Client struct {
 	base   *url.URL
 	header http.Header
 	http   *http.Client
+	always url.Values // see AlwaysSend
 }
 
 // New returns a client for the API at baseURL, for example
@@ -54,6 +56,10 @@ func New(baseURL string, header http.Header) (*Client, error) {
 	}
 	return &Client{base: base, header: header, http: client}, nil
 }
+
+// AlwaysSend sets parameters that are added to every request. Call it before
+// the first request.
+func (c *Client) AlwaysSend(params url.Values) { c.always = params }
 
 // Bearer returns a header with a bearer token, or no header if token is empty.
 func Bearer(token string) http.Header {
@@ -87,7 +93,12 @@ func (e StatusError) Error() string {
 // Get requests a path below the base URL and returns the response body.
 func (c *Client) Get(ctx context.Context, path string, query url.Values) ([]byte, error) {
 	target := c.base.JoinPath(path)
-	target.RawQuery = query.Encode()
+	all := maps.Clone(c.always)
+	if all == nil {
+		all = url.Values{}
+	}
+	maps.Copy(all, query)
+	target.RawQuery = all.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {

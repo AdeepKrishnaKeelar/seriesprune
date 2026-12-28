@@ -4,7 +4,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/djordjelakicevic/seriesprune/internal/source/httpapi"
 )
 
 func TestStored(t *testing.T) {
@@ -50,10 +53,11 @@ a:
 			}))
 			defer server.Close()
 
-			client, err := New(server.URL+"/prometheus", "", "demo")
+			api, err := httpapi.New(server.URL+"/prometheus", httpapi.Header("", "demo"))
 			if err != nil {
 				t.Fatal(err)
 			}
+			client := New(api)
 			got, err := client.Stored(t.Context())
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("Stored() error = %v, wantErr %v", err, tt.wantErr)
@@ -76,10 +80,11 @@ func TestRunning(t *testing.T) {
 		_, _ = w.Write([]byte(answer))
 	}))
 	defer server.Close()
-	client, err := New(server.URL, "", "")
+	api, err := httpapi.New(server.URL, httpapi.Header("", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
+	client := New(api)
 	got, err := client.Running(t.Context())
 	want := []Rule{
 		{Namespace: "/rules.yaml", Group: "g", Name: "job:up:sum", Expr: "sum by (job) (up)", Records: true},
@@ -87,5 +92,22 @@ func TestRunning(t *testing.T) {
 	}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("Running() = %+v, %v, want %+v", got, err, want)
+	}
+}
+
+// A server behind Thanos that doesn't answer leaves only a warning, with status
+// 200. Its rules are missing, so this must be an error.
+func TestRunningIncomplete(t *testing.T) {
+	const answer = `{"status":"success","data":{"groups":[]},
+		"warnings":["receiving rules from rules client: rpc error: code = Unavailable, 192.0.2.7:10901"]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(answer)) }))
+	defer server.Close()
+	api, err := httpapi.New(server.URL, httpapi.Header("", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = New(api).Running(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "some are missing") || strings.Contains(err.Error(), "192.0.2.7") {
+		t.Errorf("Running() error = %v, want it to say that rules are missing, without addresses", err)
 	}
 }

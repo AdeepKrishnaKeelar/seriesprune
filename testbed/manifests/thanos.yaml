@@ -1,0 +1,159 @@
+# Thanos in front of the two Prometheus replicas (values/prometheus-thanos.yaml).
+# Optional, see testbed/thanos.sh. There is no object storage: only what the two
+# Prometheus have themselves can be queried.
+#
+#   Grafana, seriesprune --> query-frontend --> query --> sidecars, rule
+#
+# ${THANOS_IMAGE} and ${CONFIG_HASH} are substituted by testbed/lib.sh:render.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: thanos
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: query
+  namespace: thanos
+spec:
+  selector:
+    matchLabels: {app: query}
+  template:
+    metadata:
+      labels: {app: query}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 1001, fsGroup: 1001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: query
+          image: ${THANOS_IMAGE}
+          args:
+            - query
+            - --http-address=0.0.0.0:9090
+            - --endpoint=dnssrv+_grpc._tcp.prometheus-thanos-discovery.monitoring.svc.cluster.local
+            - --endpoint=dns+rule.thanos.svc.cluster.local:10901
+            # The two replicas have the same series, apart from this label.
+            - --query.replica-label=prometheus_replica
+          ports:
+            - {name: http, containerPort: 9090}
+          readinessProbe:
+            httpGet: {path: /-/ready, port: http}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 256Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: query
+  namespace: thanos
+spec:
+  selector: {app: query}
+  ports:
+    - {name: http, port: 9090, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: query-frontend
+  namespace: thanos
+spec:
+  selector:
+    matchLabels: {app: query-frontend}
+  template:
+    metadata:
+      labels: {app: query-frontend}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 1001, fsGroup: 1001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: query-frontend
+          image: ${THANOS_IMAGE}
+          args:
+            - query-frontend
+            - --http-address=0.0.0.0:9090
+            - --query-frontend.downstream-url=http://query.thanos.svc.cluster.local:9090
+            # Less than 0: write every query to the log, not only slow ones.
+            - --query-frontend.log-queries-longer-than=-1s
+          ports:
+            - {name: http, containerPort: 9090}
+          readinessProbe:
+            httpGet: {path: /-/ready, port: http}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 256Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: query-frontend
+  namespace: thanos
+spec:
+  selector: {app: query-frontend}
+  ports:
+    - {name: http, port: 9090, targetPort: http}
+---
+# Rules that only Thanos knows, not the Prometheus servers.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rule
+  namespace: thanos
+data:
+  rules.yaml: |
+    groups:
+      - name: only-in-thanos
+        rules:
+          - record: job:go_info:count
+            expr: count by (job) (go_info)
+          - alert: ClockAdjustedTooOften
+            expr: max by (instance) (node_timex_loop_time_constant) < 0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rule
+  namespace: thanos
+spec:
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: rule}
+  template:
+    metadata:
+      labels: {app: rule}
+      annotations: {config-hash: "${CONFIG_HASH}"}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 1001, fsGroup: 1001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: rule
+          image: ${THANOS_IMAGE}
+          args:
+            - rule
+            - --http-address=0.0.0.0:9090
+            - --grpc-address=0.0.0.0:10901
+            - --data-dir=/data
+            - --rule-file=/etc/thanos/rules.yaml
+            - --query=http://query.thanos.svc.cluster.local:9090
+            - --label=ruler="testbed"
+          ports:
+            - {name: http, containerPort: 9090}
+            - {name: grpc, containerPort: 10901}
+          readinessProbe:
+            httpGet: {path: /-/ready, port: http}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 256Mi}}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: config, mountPath: /etc/thanos}
+      volumes:
+        - name: data
+          emptyDir: {sizeLimit: 1Gi}
+        - name: config
+          configMap: {name: rule}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rule
+  namespace: thanos
+spec:
+  clusterIP: None
+  selector: {app: rule}
+  ports:
+    - {name: grpc, port: 10901, targetPort: grpc}

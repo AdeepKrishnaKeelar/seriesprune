@@ -35,11 +35,11 @@ func analyzeCommand() *cobra.Command {
 		Use:   "analyze",
 		Short: "Work out which metrics and labels are used",
 		Long: `analyze reports which metrics are used, which of their labels, and by what.
-With --mimir-url or --prometheus-url it also lists the metrics that nothing uses, and puts the
+With --mimir-url, --prometheus-url or --thanos-url it also lists the metrics that nothing uses, and puts the
 metrics with the most series first.
 
 It reads Grafana dashboards and alert rules (--grafana-url), rules and series
-counts from Mimir (--mimir-url) or Prometheus (--prometheus-url), their query log
+counts from Mimir (--mimir-url), Prometheus (--prometheus-url) or Thanos (--thanos-url), their query log
 from Loki (--loki-url) or for Prometheus from a file (--query-log), and single
 queries (--query). Give at least one.
 
@@ -59,7 +59,7 @@ queries (--query). Give at least one.
 	opts.addFlags(cmd)
 	flags := cmd.Flags()
 	flags.BoolVar(&opts.sources, "sources", false, "list the dashboards and rules that use each metric")
-	flags.BoolVar(&opts.unused, "unused", false, "list only the metrics that nothing uses (needs --mimir-url or --prometheus-url)")
+	flags.BoolVar(&opts.unused, "unused", false, "list only the metrics that nothing uses (needs --mimir-url, --prometheus-url or --thanos-url)")
 	cmd.MarkFlagsMutuallyExclusive("sources", "unused")
 	// StringArray, not StringSlice: a slice flag would split queries at commas.
 	flags.StringArrayVarP(&opts.queries, "query", "q", nil, "PromQL query to analyze (repeatable)")
@@ -71,13 +71,13 @@ queries (--query). Give at least one.
 // to out; progress and warnings go to log, so that out can be piped.
 func analyze(ctx context.Context, out, log io.Writer, opts analyzeOptions) error {
 	if opts.grafanaURL == "" && opts.url() == "" && opts.lokiURL == "" && len(opts.queries) == 0 {
-		return errors.New("nothing to read: use --grafana-url, --mimir-url, --prometheus-url, --loki-url or --query")
+		return errors.New("nothing to read: use --grafana-url, --mimir-url, --prometheus-url, --thanos-url, --loki-url or --query")
 	}
 	if err := opts.check(); err != nil {
 		return err
 	}
 	if opts.unused && opts.url() == "" {
-		return errors.New("--unused also needs --mimir-url or --prometheus-url, to know which metrics exist")
+		return errors.New("--unused also needs --mimir-url, --prometheus-url or --thanos-url, to know which metrics exist")
 	}
 	if opts.format != "table" && opts.format != "json" {
 		return errors.New("--format must be table or json")

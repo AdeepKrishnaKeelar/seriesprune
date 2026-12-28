@@ -3,6 +3,7 @@ package ruler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -26,15 +27,9 @@ type Client struct {
 	api *httpapi.Client
 }
 
-// New returns a client for a Prometheus, or for Mimir's Prometheus API, for
-// example http://mimir:8080/prometheus. tenant is for Mimir, and may be empty.
-func New(baseURL, token, tenant string) (*Client, error) {
-	api, err := httpapi.New(baseURL, httpapi.Header(token, tenant))
-	if err != nil {
-		return nil, err
-	}
-	return &Client{api: api}, nil
-}
+// New returns a client for a Prometheus, or for something with the same API: a
+// Thanos, or Mimir at an address such as http://mimir:8080/prometheus.
+func New(api *httpapi.Client) *Client { return &Client{api: api} }
 
 // Stored returns all rules of a Mimir tenant.
 //
@@ -78,6 +73,10 @@ func (c *Client) Stored(ctx context.Context) ([]Rule, error) {
 
 // Running returns the rules that a Prometheus runs. It has no list of stored
 // rules, but unlike Mimir it only answers once it has loaded them all.
+//
+// A Thanos answers for all of its servers. If one of them doesn't reply, its
+// rules are missing, and there is only a warning. The text of the warning has
+// addresses in it, so it is not repeated.
 func (c *Client) Running(ctx context.Context) ([]Rule, error) {
 	var response struct {
 		Data struct {
@@ -91,9 +90,13 @@ func (c *Client) Running(ctx context.Context) ([]Rule, error) {
 				} `json:"rules"`
 			} `json:"groups"`
 		} `json:"data"`
+		Warnings []string `json:"warnings"`
 	}
 	if err := c.api.GetJSON(ctx, "api/v1/rules", nil, &response); err != nil {
 		return nil, fmt.Errorf("reading rules: %w", err)
+	}
+	if len(response.Warnings) > 0 {
+		return nil, errors.New("reading rules: some are missing, because a server behind this one doesn't answer. Try again when all of them run")
 	}
 	var rules []Rule
 	for _, group := range response.Data.Groups {

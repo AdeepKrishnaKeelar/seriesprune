@@ -1,6 +1,6 @@
 // Package querylog finds out which queries were really run. Mimir writes a
-// "query stats" line to its log for every query, and Prometheus can write a
-// query log too. This package reads those lines from Loki, or from a file. They
+// "query stats" line to its log for every query, and Prometheus and Thanos can
+// write a query log too. This package reads those lines from Loki, or from a file. They
 // show use that no dashboard or rule reveals, such as queries typed by hand or
 // sent by scripts.
 package querylog
@@ -73,6 +73,11 @@ func (c *Client) ReadPrometheus(ctx context.Context, selector string, start, end
 	return c.read(ctx, prometheusLogQL(selector), start, end)
 }
 
+// ReadThanos is like ReadMimir, for the log of a Thanos query frontend.
+func (c *Client) ReadThanos(ctx context.Context, selector string, start, end time.Time) (Log, error) {
+	return c.read(ctx, thanosLogQL(selector), start, end)
+}
+
 func (c *Client) read(ctx context.Context, expr string, start, end time.Time) (Log, error) {
 	all := collector{queries: map[string]*Query{}}
 
@@ -118,6 +123,16 @@ func mimirLogQL(selector, mimirTenant string) string {
 func prometheusLogQL(selector string) string {
 	return selector + ` |= "\"httpRequest\"" | json query="params.query", path="httpRequest.path", failure="error"` +
 		` | line_format "{{if .failure}}failed{{else}}success{{end}} {{.path}} {{if .query}}{{.query}}{{else}}{{__line__}}{{end}}" | keep none`
+}
+
+// thanosLogQL returns the Loki query for the log of a Thanos query frontend. The
+// resulting lines are the same as those of mimirLogQL.
+//
+// Thanos calls every query slow that it logs, and with the right option it logs
+// all of them. It doesn't log whether a query failed.
+func thanosLogQL(selector string) string {
+	return selector + ` |= "slow query detected" | logfmt path, param_query` +
+		` | line_format "success {{.path}} {{if .param_query}}{{.param_query}}{{else}}{{__line__}}{{end}}" | keep none`
 }
 
 // readWindow reads all lines from start up to, but not including, end.
@@ -242,7 +257,7 @@ var matchersRE = regexp.MustCompile(`\bparam_matchers_\d+=("(?:\\.|[^"\\])*")`)
 func queriesIn(path, text string) (exprs []string, isQuery bool) {
 	switch path[strings.LastIndex(path, "/")+1:] {
 	case "query", "query_range", "query_exemplars":
-		if strings.Contains(text, `msg="query stats"`) {
+		if strings.Contains(text, `msg="query stats"`) || strings.Contains(text, `msg="slow query detected"`) {
 			return nil, true // the whole line, so it has no query field
 		}
 		return []string{text}, true

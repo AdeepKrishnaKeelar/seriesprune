@@ -32,14 +32,14 @@ func recommendCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "recommend",
 		Short: "Recommend metrics and labels to drop",
-		Long: `recommend writes a report of what can be removed from Mimir or Prometheus, why, and
-how many active series that saves: metrics that nothing uses, labels that no query needs,
+		Long: `recommend writes a report of what can be removed from Mimir, Prometheus or Thanos,
+why, and how many active series that saves: metrics that nothing uses, labels that no query needs,
 and recording rules whose result nothing uses. It changes nothing.
 
 With --price, the report also says how much money that saves. Give what you pay for
 1,000 active series per month; the README has examples.
 
-It needs Grafana, and Mimir or Prometheus. Give it the query log too, otherwise it
+It needs Grafana, and Mimir, Prometheus or Thanos. Give it the query log too, otherwise it
 can't know about queries that people type by hand.
 
 To find out what a label costs, it runs count queries, at most four at a time. They
@@ -85,7 +85,7 @@ are recognized in the query log and don't count as use.
 // runRecommend writes the report to out. Progress and warnings go to log.
 func runRecommend(ctx context.Context, out, log io.Writer, opts recommendOptions) error {
 	if opts.grafanaURL == "" || opts.url() == "" {
-		return errors.New("--grafana-url, and --mimir-url or --prometheus-url, are needed: without them, metrics that are in use look unused")
+		return errors.New("--grafana-url, and --mimir-url, --prometheus-url or --thanos-url, are needed: without them, metrics that are in use look unused")
 	}
 	if opts.format != "markdown" && opts.format != "json" {
 		return errors.New("--format must be markdown or json")

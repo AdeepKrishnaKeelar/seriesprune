@@ -7,11 +7,11 @@ import "github.com/spf13/cobra"
 func rootCommand(build info) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "seriesprune",
-		Short: "Find unused metrics and labels in Mimir/Prometheus",
+		Short: "Find unused metrics and labels in Mimir, Prometheus and Thanos",
 		Long: `seriesprune finds metrics and labels that no dashboard, rule or query uses,
 and generates config that removes them.
 
-It is read-only: it never writes to Grafana, Mimir, Prometheus or Loki.`,
+It is read-only: it never writes to Grafana, Mimir, Prometheus, Thanos or Loki.`,
 		Version: build.String(),
 		// main prints the error, once. Without these, cobra also prints it,
 		// followed by the full usage text.

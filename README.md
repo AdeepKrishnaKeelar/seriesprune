@@ -2,13 +2,13 @@
 
 # seriesprune
 
-A **read-only** analyzer for self-hosted Prometheus and Grafana Mimir. It works
+A **read-only** analyzer for self-hosted Prometheus, Thanos and Grafana Mimir. It works
 out which metrics and labels nobody uses (from Grafana dashboards, rules,
 query logs and series counts) and generates config that removes them safely:
 OTel Collector processors, Prometheus Operator `metricRelabelings` or Prometheus
 `metric_relabel_configs`, ready for review in Git.
 
-It never writes to Grafana, Mimir, Prometheus or Loki. It changes a file of
+It never writes to Grafana, Mimir, Prometheus, Thanos or Loki. It changes a file of
 yours only if you ask for it with `--write`, and committing that is up to you.
 
 > This is a young project. Until version 1.0, options and the report can change.
@@ -39,8 +39,9 @@ it scrapes. Expect less from yours.
 
 | What | Needed for | Details |
 | --- | --- | --- |
-| Prometheus | rules, series counts and all recommendations, **or** use Mimir | Nothing to turn on. Tested with 3.17 and 2.55. |
+| Prometheus | rules, series counts and all recommendations, **or** use Thanos or Mimir | Nothing to turn on. Tested with 3.17 and 2.55. |
 | Grafana Mimir | the same, instead of Prometheus | Turn on `cardinality_analysis_enabled` in Mimir's `limits`; it is off by default. Tested with 3.2.7. |
+| Thanos | the same, instead of Prometheus | The address of the query frontend or the Querier. Tested with 0.42.5, with sidecars and a Ruler; not with Receive or object storage. |
 | Grafana | dashboards and alerts | A service account token with the Viewer role. |
 | A query log | optional: queries that are in no dashboard or rule | See [Query log](#query-log). For Mimir: `query_stats_enabled` (on by default), and its logs in Loki in the default format. Mimir's JSON logs can't be read yet. |
 | OpenTelemetry Collector **0.146** or newer | generated config that drops metrics | A build with the `filter` and `transform` processors, such as `contrib` or `k8s`. |
@@ -127,6 +128,10 @@ hand. They are listed as "other queries".
   `global` part of its config (`queryLogFile` in the Prometheus Operator). Then
   either give the file with `--query-log`, or let it write to `/dev/stdout`,
   collect that in Loki and use the `--loki-...` options.
+- **Thanos** logs queries in its query frontend, if that runs with
+  `--query-frontend.log-queries-longer-than=-1s`: less than 0 means every query,
+  not only slow ones. Read those logs from Loki, in the default format. Grafana
+  has to use the query frontend too, not the Querier behind it.
 - Prometheus logs the queries of rules too, so the log grows fast, and
   Prometheus never shortens it. In Kubernetes, `kubectl logs` only shows the
   newest part, often less than an hour. Use Loki there.
@@ -143,8 +148,32 @@ hand. They are listed as "other queries".
 Prometheus is often not the only place where its metrics are used. `analyze` and
 `recommend` warn if it sends them on (`remote_write`), or if Thanos or another
 Prometheus read from it in the last day; the latter is only known if the
-Prometheus scrapes itself. Rules that run in Thanos are not known either. Look
-there before you drop anything.
+Prometheus scrapes itself. Rules that run in Thanos are not known either. If you
+have Thanos, use `--thanos-url` instead, see below.
+
+### With Thanos
+
+Use `--thanos-url` instead of `--prometheus-url`. It is the address that Grafana
+uses too: the query frontend, or the Querier if you have none.
+
+```sh
+seriesprune analyze \
+  --grafana-url https://grafana.example.com \
+  --thanos-url https://thanos.example.com \
+  --loki-url https://loki.example.com --loki-selector '{app="thanos-query-frontend"}'
+```
+
+- If a server behind Thanos doesn't answer, seriesprune stops, because rules or
+  metrics could be missing. But **Thanos forgets a server that is down for some
+  time**. So look at the number of Rulers and other servers that is printed: is
+  it what you expect?
+- Series are counted in every replica, because each of them is stored. Two
+  Prometheus replicas have twice as many as you see in Grafana.
+- External labels, such as `cluster` and `replica`, are never recommended for
+  removal. They are not on the metrics yet when these are scraped.
+- The config belongs in every Prometheus or collector that scrapes the metric.
+- Queries that people send straight to a Prometheus behind Thanos are not known.
+  If they do that, run `analyze` with that Prometheus and its query log too.
 
 ## Get recommendations
 
@@ -158,7 +187,7 @@ seriesprune recommend \
   --loki-url https://loki.example.com --loki-selector '{namespace="mimir"}' > report.md
 ```
 
-For Prometheus, use `--prometheus-url` and `--query-log` as above.
+For Prometheus or Thanos, use the same options as above.
 
 | Recommendation | When |
 | --- | --- |
@@ -213,7 +242,7 @@ depend on how often you scrape, because the services charge for samples:
   per month. Free amounts, discounts, storage and queries are not included. Your
   own bill is always better: divide it by the number of active series, times
   1,000.
-- **If you run Mimir or Prometheus yourself**, nobody charges per series. You can
+- **If you run Mimir, Thanos or Prometheus yourself**, nobody charges per series. You can
   use the same sum: what the machines and disks for it cost per month, divided
   by the active series, times 1,000. But fewer series only save money once you
   run smaller or fewer machines.
@@ -326,7 +355,7 @@ results.
 | [Cardamon](https://github.com/dominikhei/cardamon) | Finds unused metrics from dashboards, rules and Prometheus' query log. Has a web page, makes drop rules | Also reads Mimir's rules and query log, removes labels, and writes config for the OpenTelemetry Collector. No web page |
 | [wallflower](https://github.com/mateusgetulio/wallflower) | Finds unused metrics from dashboards and rules of Prometheus or Mimir, and labels with very many values. Has an HTML report and a check for CI, makes drop rules and collector config | Also reads the query log. Recommends a label only if no query found needs it, and then adds the series up instead of just deleting the label |
 | [metrics-usage](https://github.com/perses/metrics-usage) | A server with an API that says where each metric is used | Recommends what to remove, and writes config |
-| [Adaptive Metrics](https://grafana.com/docs/grafana-cloud/observe-and-act/adaptive-telemetry/adaptive-metrics/) | Does this in Grafana Cloud, and also adds up across pods | For Prometheus and Mimir that you run yourself. Labels such as `pod` are only reported |
+| [Adaptive Metrics](https://grafana.com/docs/grafana-cloud/observe-and-act/adaptive-telemetry/adaptive-metrics/) | Does this in Grafana Cloud, and also adds up across pods | For Prometheus, Thanos and Mimir that you run yourself. Labels such as `pod` are only reported |
 
 ## Contributing
 

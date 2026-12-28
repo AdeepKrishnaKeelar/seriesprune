@@ -44,7 +44,8 @@ func TestReadMimir(t *testing.T) {
 		{at(4), `success /prometheus/api/v1/labels ts=1 msg="query stats" param_match[]=up`},
 		{at(5), `success /prometheus/api/v1/read ts=1 msg="query stats" param_matchers_0="{__name__=\"a\"}" param_matchers_1="{__name__=\"b\"}"`},
 		{at(6), `success /prometheus/api/v1/query ts=1 msg="query stats" cut off`},
-		{at(7), `  {"msg":"query stats"}`}, // another log format
+		{at(7), `  {"msg":"query stats"}`},                                      // another log format
+		{at(7), `success /api/v1/query ts=1 msg="slow query detected" cut off`}, // Thanos
 		{at(30), `success /prometheus/api/v1/query_range up`},
 		{at(31), "success /prometheus/api/v1/query sum(\n  up\n)"},
 		{at(47), `failed /prometheus/api/v1/query up`},
@@ -60,7 +61,7 @@ func TestReadMimir(t *testing.T) {
 	}
 	got.Oldest = got.Oldest.UTC()
 	want := Log{
-		Oldest: at(1), Lookups: 1, Unreadable: 2,
+		Oldest: at(1), Lookups: 1, Unreadable: 3,
 		Queries: []Query{
 			{"slow_metric", 1, at(3), true},
 			{"sum(", 1, at(2), true},
@@ -105,5 +106,13 @@ func TestPrometheusLogQL(t *testing.T) {
 		` | line_format "{{if .failure}}failed{{else}}success{{end}} {{.path}} {{if .query}}{{.query}}{{else}}{{__line__}}{{end}}" | keep none`
 	if got := prometheusLogQL(`{app="prometheus"}`); got != want {
 		t.Errorf("prometheusLogQL() =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestThanosLogQL(t *testing.T) {
+	want := `{app="thanos"} |= "slow query detected" | logfmt path, param_query` +
+		` | line_format "success {{.path}} {{if .param_query}}{{.param_query}}{{else}}{{__line__}}{{end}}" | keep none`
+	if got := thanosLogQL(`{app="thanos"}`); got != want {
+		t.Errorf("thanosLogQL() =\n%s\nwant\n%s", got, want)
 	}
 }
