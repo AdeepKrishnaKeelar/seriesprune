@@ -19,7 +19,7 @@ OTELCOL_URL := https://github.com/open-telemetry/opentelemetry-collector-release
 PKG := ./...
 
 .DEFAULT_GOAL := help
-.PHONY: help build test test-collector lint fmt tidy licenses vuln release-check clean testbed-up testbed-down testbed-status testbed-smoke testbed-open testbed-load testbed-stop
+.PHONY: help build test test-collector lint fmt tidy licenses vuln release-check clean testbed-up testbed-down testbed-status testbed-smoke testbed-open testbed-load testbed-stop testbed-thanos testbed-thanos-down
 
 help: ## Show this help
 	@awk 'BEGIN{FS=":.*## "} /^[a-zA-Z_-]+:.*## /{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -80,6 +80,12 @@ testbed-status: ## Show testbed pods and how to reach the UIs
 
 testbed-open: ## Make Grafana, Mimir and Prometheus reachable on localhost until Ctrl+C
 	./testbed/open.sh
+
+testbed-thanos: ## Add Thanos and a second Prometheus replica to the running testbed
+	./testbed/thanos.sh up
+
+testbed-thanos-down: ## Remove Thanos from the testbed again
+	./testbed/thanos.sh down
 
 testbed-load: ## Reload the example dashboards and rules, and renew the Grafana token
 	./testbed/load.sh

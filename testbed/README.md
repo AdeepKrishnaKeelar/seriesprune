@@ -11,6 +11,7 @@ make testbed-smoke   # scraped series reach Mimir?
 make testbed-status  # pods + port-forward commands
 make testbed-open    # Grafana, Mimir and Prometheus on localhost, until Ctrl+C
 make testbed-load    # reload example data, renew the Grafana token
+make testbed-thanos  # optional: add Thanos, see below
 sudo make testbed-stop # pause it, to free memory; testbed-up resumes
 sudo make testbed-down # delete everything
 ```
@@ -52,10 +53,24 @@ Leave out `sudo` if your user may use Docker without it.
      --loki-url http://localhost:3100 --loki-tenant demo \
      --loki-selector '{k8s_namespace_name="monitoring", k8s_container_name="prometheus"}'
    ```
-6. **Experiment:** pick a metric from `analyze --unused`, run `count(that_metric)`
+6. **The same with Thanos:** `make testbed-thanos` gives Prometheus a second replica
+   and puts Thanos in front of both. It needs about 500 MB of memory more, and
+   Prometheus loses what it has stored. Start `make testbed-open` again and run
+
+   ```sh
+   ./bin/seriesprune analyze --grafana-url http://localhost:3000 \
+     --thanos-url http://localhost:9091 \
+     --loki-url http://localhost:3100 --loki-tenant demo \
+     --loki-selector '{k8s_namespace_name="thanos"}'
+   ```
+
+   There is a rule that only Thanos has: with it, `go_info` is in use. The query
+   log is empty until somebody queries Thanos, for example at
+   <http://localhost:9091>. `make testbed-thanos-down` removes it all again.
+7. **Experiment:** pick a metric from `analyze --unused`, run `count(that_metric)`
    in Grafana's *Explore*, wait a few seconds and run `analyze` again. The metric
    is now used by "other queries".
-7. **Stop it:** `sudo make testbed-stop` frees the memory, `sudo make testbed-down`
+8. **Stop it:** `sudo make testbed-stop` frees the memory, `sudo make testbed-down`
    deletes everything.
 
 ## What is in it
@@ -79,8 +94,9 @@ Prometheus scrapes the same targets on its own, and logs its queries too.
 | --- | --- |
 | `up.sh`, `down.sh`, `status.sh`, `open.sh`, `smoke.sh` | the `make testbed-...` commands |
 | `load.sh` | loads the public dashboards and rules, and makes the read-only Grafana token |
+| `thanos.sh` | adds Thanos, or removes it |
 | `lib.sh` | functions that the scripts share |
-| `manifests/` | Mimir, the collectors, what is scraped |
+| `manifests/` | Mimir, the collectors, what is scraped, Thanos |
 | `values/` | Helm values for the rest |
 
 ## If something doesn't work

@@ -66,7 +66,7 @@ share_state() {
   if ((EUID == 0)) && [[ -n ${SUDO_UID:-} ]]; then chown -R "$SUDO_UID:$SUDO_GID" "$STATE_DIR"; fi
 }
 
-# helm_install <release> <namespace> <"chart|repo|version"> [values-file]
+# helm_install <release> <namespace> <"chart|repo|version"> [values-file [more helm options]]
 # Idempotent: install or upgrade, wait for resources to be ready.
 helm_install() {
   local release=$1 ns=$2 spec=$3 values=${4:-}
@@ -76,7 +76,7 @@ helm_install() {
   local args=(upgrade --install "$release" "$chart" --repo "$repo" --version "$version"
     --namespace "$ns" --create-namespace --wait --timeout 10m)
   [[ -n $values ]] && args+=(--values "$TESTBED_DIR/values/$values")
-  helm "${args[@]}"
+  helm "${args[@]}" "${@:5}"
 }
 
 # forward <namespace> <service> <local port> <service port>: reach a service on
@@ -99,7 +99,7 @@ forward() {
 # render <file>: substitute the listed ${VAR} placeholders, nothing else.
 # CONFIG_HASH is a checksum of the file itself.
 render() {
-  MIMIR_IMAGE=$MIMIR_IMAGE OTEL_COLLECTOR_IMAGE=$OTEL_COLLECTOR_IMAGE TENANT=$TENANT \
+  MIMIR_IMAGE=$MIMIR_IMAGE OTEL_COLLECTOR_IMAGE=$OTEL_COLLECTOR_IMAGE THANOS_IMAGE=$THANOS_IMAGE TENANT=$TENANT \
     CONFIG_HASH="$(sha256sum "$1" | cut -c1-16)" \
-    envsubst '${MIMIR_IMAGE} ${OTEL_COLLECTOR_IMAGE} ${TENANT} ${CONFIG_HASH}' <"$1"
+    envsubst '${MIMIR_IMAGE} ${OTEL_COLLECTOR_IMAGE} ${THANOS_IMAGE} ${TENANT} ${CONFIG_HASH}' <"$1"
 }

@@ -59,7 +59,11 @@ helm_install kube-state-metrics monitoring "$CHART_KUBE_STATE_METRICS" kube-stat
 helm_install node-exporter monitoring "$CHART_NODE_EXPORTER" node-exporter.yaml
 
 # 6. Prometheus, for users without Mimir. It scrapes the same as the collectors ---
-helm_install prometheus monitoring "$CHART_KUBE_PROMETHEUS" prometheus.yaml
+if kubectl get namespace thanos >/dev/null 2>&1; then
+  "$TESTBED_DIR/thanos.sh" up # it was added before: keep it
+else
+  helm_install prometheus monitoring "$CHART_KUBE_PROMETHEUS" prometheus.yaml
+fi
 for _ in $(seq 60); do kubectl -n monitoring get statefulset/prometheus-prometheus-prometheus >/dev/null 2>&1 && break; sleep 2; done
 kubectl -n monitoring rollout status statefulset/prometheus-prometheus-prometheus --timeout=5m
 

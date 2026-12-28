@@ -9,6 +9,16 @@ forward grafana grafana 3000 80
 forward mimir mimir 8080 8080
 forward loki loki 3100 3100
 forward monitoring prometheus-prometheus 9090 9090
+if kubectl get namespace thanos >/dev/null 2>&1; then
+  forward thanos query-frontend 9091 9090
+  thanos="
+
+For Thanos, replace them by
+
+    --thanos-url http://localhost:9091 \\
+    --loki-url http://localhost:3100 --loki-tenant $TENANT \\
+    --loki-selector '{k8s_namespace_name=\"thanos\"}'"
+fi
 
 cat <<MSG
 Grafana  http://localhost:3000   user: admin   password: $(kubectl -n grafana get secret grafana -o jsonpath='{.data.admin-password}' | base64 -d)
@@ -29,7 +39,7 @@ For Prometheus instead of Mimir, replace the lines with --mimir-url and --loki-.
 
     --prometheus-url http://localhost:9090 \\
     --loki-url http://localhost:3100 --loki-tenant $TENANT \\
-    --loki-selector '{k8s_namespace_name="monitoring", k8s_container_name="prometheus"}'
+    --loki-selector '{k8s_namespace_name="monitoring", k8s_container_name="prometheus"}'${thanos:-}
 
 Use "recommend" instead of "analyze" for a report of what can be removed. With
 "recommend ... --format json > report.json", "generate report.json" makes config of it.

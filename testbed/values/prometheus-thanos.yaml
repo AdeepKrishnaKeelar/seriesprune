@@ -1,0 +1,19 @@
+# Used on top of prometheus.yaml by testbed/thanos.sh: two Prometheus replicas
+# that scrape the same, each with a Thanos sidecar. Testbed only.
+prometheus:
+  thanosService:
+    enabled: true # how the Querier finds the sidecars
+  prometheusSpec:
+    replicas: 2
+    # Prometheus doesn't store external labels. Thanos adds them to every series.
+    # The operator adds two more: prometheus and prometheus_replica.
+    externalLabels:
+      cluster: testbed
+    thanos:
+      image: ${THANOS_IMAGE}
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          memory: 256Mi
