@@ -19,9 +19,9 @@ No dashboard, rule, alert or query that was read uses them.
 
 | Metric | Series saved | Note |
 | --- | --- | --- |
-| `size_bytes` | 6 (8.6%) | only `_bucket`, `_sum`; still in use: `_count` |
+| `size_bytes` | 6 (8.6%) | only `_bucket`, `_sum`; must stay: `_count` |
 | `unused_total` | 6 (8.6%) |  |
-| `latency_seconds` | 4 (5.7%) | only `_sum`; still in use: `_bucket`, `_count` |
+| `latency_seconds` | 4 (5.7%) | only `_sum`; must stay: `_bucket`, `_count` |
 
 ## Remove these labels
 
@@ -76,7 +76,7 @@ the series of all targets and add them up. seriesprune can't generate config for
 | `only_for_rules_total` | `instance` | 2 → 1 | 1 (1.4%) | none | rule “rule:only_for_unused” |
 | `used_by_a_used_rule` | `instance` | 2 → 1 | 1 (1.4%) | none | rule “rule:used” |
 
-## Unused, but can't be dropped at scrape time
+## Unused, but not dropped
 
 | Metric | Series | Reason |
 | --- | --- | --- |

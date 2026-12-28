@@ -71,6 +71,7 @@ func TestRecommend(t *testing.T) {
 		{"a variable for the metric", []string{`sum($metric)`}, nil, []string{}, true},
 		{"any metric that has a job", []string{`sum({job=~".+"})`}, nil, []string{}, true},
 		{"any metric, but checked", []string{`sum(a_total)`, everything}, []string{"--ignore-unnamed", "D"}, []string{"c_total", "b_total"}, false},
+		{"kept on request", []string{`sum(a_total)`}, []string{"--keep", "c_.*"}, []string{"b_total"}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -131,6 +132,7 @@ func TestRecommendBadFlags(t *testing.T) {
 		{append(slices.Clone(urls), "--loki-url", "http://localhost"), "--loki-selector"},
 		{append(slices.Clone(urls), "--price", "-1"), "--price"},
 		{append(slices.Clone(urls), "--price", "0"), "more than 0"},
+		{append(slices.Clone(urls), "--keep", "a("), "--keep"},
 		{append(slices.Clone(urls), "--currency", "EUR"), "--currency also needs --price"},
 	}
 	for _, tt := range tests {

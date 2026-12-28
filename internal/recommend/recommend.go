@@ -32,6 +32,9 @@ type Input struct {
 	// AnyMetric are dashboards, rules and alerts with a query that could read
 	// any metric. As long as there are some, nothing is safe to remove.
 	AnyMetric []usage.Source
+
+	// Keep are the metrics that the user wants to keep as they are.
+	Keep Keep
 }
 
 // Report is the result. The JSON names are part of the program's output: other
@@ -62,7 +65,7 @@ type Report struct {
 	// The rest is for information, not a recommendation.
 	ReviewLabels []LabelDrop `json:"review_labels"` // like DropLabels, but adding up may be wrong
 	Aggregate    []LabelDrop `json:"aggregate"`     // needs adding up across targets
-	Kept         []Metric    `json:"kept"`          // unused, but can't be dropped where metrics are scraped
+	Kept         []Metric    `json:"kept"`          // unused, but not dropped, see Reason
 	Unchecked    []Metric    `json:"unchecked"`     // the server couldn't answer questions about the labels
 }
 
@@ -143,6 +146,7 @@ func Build(ctx context.Context, in Input, server Server) (Report, error) {
 
 	r.addUnusedRules(in, metrics)
 	families := groupFamilies(in, metrics)
+	r.warnKeep(in, families)
 	for _, f := range families {
 		r.addUnusedMetrics(in, f)
 	}
@@ -152,6 +156,9 @@ func Build(ctx context.Context, in Input, server Server) (Report, error) {
 	r.finish()
 	return r, nil
 }
+
+// asked is the reason for metrics that the user wants to keep.
+const asked = "you asked to keep it"
 
 // notScraped returns why a metric can't be dropped where metrics are scraped,
 // or "" if it can. Such metrics are made at a later point.
@@ -174,7 +181,11 @@ func notScraped(name, server string) string {
 func (r *Report) addUnusedRules(in Input, metrics map[string]usage.Metric) {
 	useless := map[string]bool{} // recorded metrics whose rules can go
 	for name, m := range metrics {
-		if in.Recorded[name] && !m.Used() {
+		switch {
+		case !in.Recorded[name] || m.Used():
+		case in.Keep.has(name):
+			r.Kept = append(r.Kept, Metric{Name: name, Series: in.Series[name], Reason: asked})
+		default:
 			useless[name] = true
 			r.RemoveRules = append(r.RemoveRules, Metric{Name: name, Series: in.Series[name]})
 		}
@@ -185,7 +196,7 @@ func (r *Report) addUnusedRules(in Input, metrics map[string]usage.Metric) {
 	for changed := true; changed; {
 		changed = false
 		for name, m := range metrics {
-			if after[name] || !m.Used() || !onlyUsedBy(m, useless) {
+			if after[name] || !m.Used() || in.Keep.has(name) || !onlyUsedBy(m, useless) {
 				continue
 			}
 			after[name], changed = true, true
@@ -258,6 +269,10 @@ func (r *Report) addUnusedMetrics(in Input, f family) {
 			drop.StillUsed = append(drop.StillUsed, m.Name)
 		case notScraped(m.Name, in.Server) != "":
 			r.Kept = append(r.Kept, Metric{Name: m.Name, Series: in.Series[m.Name], Reason: notScraped(m.Name, in.Server)})
+		case in.keeps(f, m.Name):
+			r.Kept = append(r.Kept, Metric{Name: m.Name, Series: in.Series[m.Name], Reason: asked})
+			// Without this, the config would drop the histogram as a whole.
+			drop.StillUsed = append(drop.StillUsed, m.Name)
 		default:
 			drop.Metrics = append(drop.Metrics, m.Name)
 			drop.Series += in.Series[m.Name]
